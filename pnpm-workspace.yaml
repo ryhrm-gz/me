@@ -1,0 +1,10 @@
+allowBuilds:
+  esbuild: true
+  workerd: true
+permissions:
+  '@cloudflare/workers-oauth-provider':
+    skills: false
+skills:
+  dirs:
+    - .agents/skills
+    - .claude/skills

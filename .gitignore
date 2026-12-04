@@ -1,0 +1,27 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Wrangler local state (includes local D1/KV data)
+.wrangler/
+worker-configuration.d.ts
+
+# Secrets
+.dev.vars*
+!.dev.vars.example
+.env*
+!.env.example
+
+# Database dumps and working files with personal data
+*.sqlite
+*.sqlite3
+*.db
+dumps/
+seeds/local/
+
+# Editor, OS and AI tool local settings
+.DS_Store
+.vscode/
+.idea/
+.claude/settings.local.json
+CLAUDE.local.md

@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "me",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-11-30",
+  // global_fetch_strictly_public is required to accept CIMD (Client ID Metadata Documents)
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    "not_found_handling": "single-page-application",
+    // Paths handled by the Worker before falling back to the SPA's index.html
+    "run_worker_first": ["/mcp", "/mcp/*", "/authorize", "/oauth/*", "/auth/*", "/api/*", "/.well-known/*"]
+  },
+  // No resource IDs here: Wrangler provisions them on first deploy and keeps them linked
+  "d1_databases": [{ "binding": "DB", "database_name": "me", "migrations_dir": "migrations" }],
+  // workers-oauth-provider expects this binding name
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }]
+}

@@ -1,0 +1,7 @@
+PUBLIC_URL=http://localhost:5173
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+# Your numeric GitHub user ID (gh api user --jq .id)
+ALLOWED_GITHUB_USER_ID=
+# Secret for signing the admin session cookie (openssl rand -hex 32)
+SESSION_SECRET=
