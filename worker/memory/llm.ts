@@ -43,8 +43,12 @@ export async function llmJson<S extends AnySchema>(
       },
       {
         gateway: { id: env.AI_GATEWAY_ID },
-        // Never fall through to Unified Billing (Cloudflare credits): use the BYOK key or fail
-        extraHeaders: { "cf-aig-no-wholesale": "true" },
+        extraHeaders: {
+          // Never fall through to Unified Billing (Cloudflare credits): use the BYOK key or fail
+          "cf-aig-no-wholesale": "true",
+          // Gemini models list google-vertex-ai as their primary provider, but the BYOK key is for AI Studio
+          "cf-aig-allowed-providers": "google-ai-studio",
+        },
         signal: AbortSignal.timeout(config.timeoutMs),
       },
     );
