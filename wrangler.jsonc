@@ -13,5 +13,9 @@
   // No resource IDs here: Wrangler provisions them on first deploy and keeps them linked
   "d1_databases": [{ "binding": "DB", "database_name": "me", "migrations_dir": "migrations" }],
   // workers-oauth-provider expects this binding name
-  "kv_namespaces": [{ "binding": "OAUTH_KV" }]
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  // Workers AI (embeddings, fallback LLM) and Gemini through AI Gateway
+  "ai": { "binding": "AI" },
+  // Create once: wrangler vectorize create me-memories --dimensions=1024 --metric=cosine
+  "vectorize": [{ "binding": "VECTORIZE", "index_name": "me-memories" }]
 }

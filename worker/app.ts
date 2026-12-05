@@ -6,8 +6,9 @@ import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { renderConsentPage } from "./consent";
 import { githubAuthorizeUrl, verifyGitHubUser } from "./github";
 import { randomToken } from "./util";
+import { adminApi } from "./admin";
 
-type AppEnv = {
+export type AppEnv = {
   Bindings: Env & { OAUTH_PROVIDER: OAuthHelpers };
   Variables: { userId: string };
 };
@@ -80,7 +81,8 @@ app.get(MCP_CALLBACK, async (c) => {
     userId: user.id,
     metadata: { githubLogin: user.login },
     scope: request.scope,
-    props: { githubLogin: user.login },
+    // The numeric ID is re-checked against ALLOWED_GITHUB_USER_ID on every MCP request
+    props: { githubUserId: user.id, githubLogin: user.login },
   });
 
   const out = new Headers(headers);
@@ -147,5 +149,6 @@ const requireSession = createMiddleware<AppEnv>(async (c, next) => {
 app.use("/api/*", requireSession);
 
 app.get("/api/me", (c) => c.json({ userId: c.get("userId") }));
+app.route("/api", adminApi);
 
 export default app;
