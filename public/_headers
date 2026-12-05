@@ -1,0 +1,7 @@
+# Static assets and the SPA fallback (Worker responses get the same set in worker/app.ts)
+/*
+  X-Frame-Options: DENY
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin
+  X-Robots-Tag: noindex, nofollow
