@@ -80,7 +80,7 @@ Worker（Hono）
 | 役割 | 第一候補 | 予備（障害時・比較用） | 方針 |
 |---|---|---|---|
 | 抽出・分類・検証（`remember`） | Gemini 4 Hydrogen（thinking: low） | Workers AI Llama 4 Scout | 精度が一番効く場所 |
-| クエリ解析（`recall`） | Gemini 3.5 Flash-Lite（thinking なし） | Workers AI Llama 4 Scout | 毎回呼ばれるので速さを優先する |
+| クエリ解析（`recall`） | Gemini 3.5 Flash-Lite（thinking: minimal。Gemini 3.x は thinking を切れない） | Workers AI Llama 4 Scout | 毎回呼ばれるので速さを優先する |
 | 埋め込み | Workers AI `@cf/baai/bge-m3` | Workers AI `@cf/pfnet/plamo-embedding-1b` | 多言語対応で、Cloudflare 内で完結する |
 
 - Gemini も Workers AI も `env.AI.run()` で呼ぶ。Gemini は `google/<model>` を指定し、`{ gateway: { id } }` を付ける

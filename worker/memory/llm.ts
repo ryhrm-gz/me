@@ -6,7 +6,8 @@ import * as v from "valibot";
 const SCOUT = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const MODELS = {
   extract: { primary: "google/gemini-4-hydrogen", fallback: SCOUT, reasoningEffort: "low", timeoutMs: 45_000 },
-  analyze: { primary: "google/gemini-3.5-flash-lite", fallback: SCOUT, reasoningEffort: "none", timeoutMs: 8_000 },
+  // Gemini 3.x cannot turn thinking off: "none" is rejected with INVALID_ARGUMENT (7003), so use the lowest level
+  analyze: { primary: "google/gemini-3.5-flash-lite", fallback: SCOUT, reasoningEffort: "minimal", timeoutMs: 8_000 },
 } as const;
 
 export type LlmRole = keyof typeof MODELS;
