@@ -7,7 +7,10 @@
     "build": "vite build",
     "deploy": "vite build && wrangler deploy",
     "typecheck": "tsc -b",
-    "cf-typegen": "wrangler types"
+    "cf-typegen": "wrangler types",
+    "test": "vitest run",
+    "db:migrate:local": "wrangler d1 migrations apply me --local",
+    "db:migrate": "wrangler d1 migrations apply me --remote"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "^1.4.0",
@@ -27,6 +30,7 @@
     "drizzle-kit": "^0.31.11",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
+    "vitest": "^5.1.2",
     "wrangler": "^4.170.0"
   }
 }

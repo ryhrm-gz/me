@@ -5,3 +5,5 @@ GITHUB_CLIENT_SECRET=
 ALLOWED_GITHUB_USER_ID=
 # Secret for signing the admin session cookie (openssl rand -hex 32)
 SESSION_SECRET=
+# AI Gateway ID (Google AI Studio key registered as BYOK under the default alias)
+AI_GATEWAY_ID=
