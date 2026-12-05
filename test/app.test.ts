@@ -1,0 +1,90 @@
+import { describe, expect, it } from "vitest";
+import { AuthorizationError } from "@cloudflare/workers-oauth-provider";
+import { generateSignedCookie } from "hono/cookie";
+import app from "../worker/app";
+
+const SECRET = "test-secret";
+
+function env(parseAuthRequest: () => Promise<never>) {
+  return {
+    SESSION_SECRET: SECRET,
+    ALLOWED_GITHUB_USER_ID: "12345",
+    GITHUB_CLIENT_ID: "gh-client",
+    PUBLIC_URL: "https://me.example",
+    OAUTH_PROVIDER: { parseAuthRequest },
+  } as never;
+}
+
+const noOAuth = env(() => Promise.reject(new Error("unused")));
+
+describe("security headers", () => {
+  it("adds frame protection and noindex to app responses", async () => {
+    const res = await app.request("https://me.example/api/me", {}, noOAuth);
+    expect(res.status).toBe(401);
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(res.headers.get("Content-Security-Policy")).toBe("frame-ancestors 'none'");
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(res.headers.get("Referrer-Policy")).toBe("same-origin");
+    expect(res.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
+  });
+
+  it("still rejects same-site cross-origin form posts", async () => {
+    const res = await app.request(
+      "https://me.example/auth/admin/logout",
+      { method: "POST", headers: { Origin: "https://example.com", "Content-Type": "application/x-www-form-urlencoded" } },
+      noOAuth,
+    );
+    expect(res.status).toBe(403);
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+  });
+});
+
+describe("/authorize errors", () => {
+  it("answers 400 when the request can't be redirected back to a client", async () => {
+    const err = new AuthorizationError("invalid_request", { description: "client_id is required" });
+    const res = await app.request("https://me.example/authorize", {}, env(() => Promise.reject(err)));
+    expect(res.status).toBe(400);
+    expect(await res.text()).toBe("client_id is required");
+  });
+
+  it("redirects to the validated client redirect URI", async () => {
+    const err = new AuthorizationError("invalid_request", {
+      description: "bad pkce",
+      redirectUri: "https://client.example/cb",
+      state: "s1",
+    });
+    const res = await app.request("https://me.example/authorize", {}, env(() => Promise.reject(err)));
+    expect(res.status).toBe(302);
+    const location = new URL(res.headers.get("Location")!);
+    expect(location.origin + location.pathname).toBe("https://client.example/cb");
+    expect(location.searchParams.get("error")).toBe("invalid_request");
+    expect(location.searchParams.get("state")).toBe("s1");
+  });
+});
+
+describe("admin cookies", () => {
+  it("uses the __Host- prefix over HTTPS", async () => {
+    const res = await app.request("https://me.example/auth/admin/login", {}, noOAuth);
+    const cookie = res.headers.get("Set-Cookie")!;
+    expect(cookie).toMatch(/^__Host-admin_oauth=/);
+    expect(cookie).toContain("Path=/");
+    expect(cookie).toContain("Secure");
+    expect(cookie).not.toContain("Domain=");
+  });
+
+  it("keeps plain names over http for local development", async () => {
+    const res = await app.request("http://localhost:5173/auth/admin/login", {}, noOAuth);
+    expect(res.headers.get("Set-Cookie")).toMatch(/^admin_oauth=/);
+  });
+
+  it("accepts only the __Host- session cookie over HTTPS", async () => {
+    const value = `12345.${Date.now() + 60_000}`;
+    const hostCookie = (await generateSignedCookie("session", value, SECRET, { prefix: "host" })).split(";")[0];
+    const plainCookie = (await generateSignedCookie("session", value, SECRET)).split(";")[0];
+
+    const ok = await app.request("https://me.example/api/me", { headers: { Cookie: hostCookie } }, noOAuth);
+    expect(ok.status).toBe(200);
+    const tossed = await app.request("https://me.example/api/me", { headers: { Cookie: plainCookie } }, noOAuth);
+    expect(tossed.status).toBe(401);
+  });
+});
