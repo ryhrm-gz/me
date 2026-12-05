@@ -99,7 +99,10 @@ function stripCodeFence(text: string): string {
   return m ? m[1]! : text;
 }
 
+// Binding errors carry a code and short reason (e.g. "AiGatewayError: 2044: ..."), not the request body.
+// Truncated so that an unexpectedly verbose message cannot leak much.
 function errorName(e: unknown): string {
   if (e instanceof LlmError) return e.message;
-  return e instanceof Error ? e.name : "unknown";
+  if (!(e instanceof Error)) return "unknown";
+  return `${e.name}: ${e.message}`.slice(0, 300);
 }
