@@ -19,6 +19,7 @@ A personal memory MCP server on Cloudflare Workers. AI tools (Claude, ChatGPT, C
    - Set a rate limit, and decide the log retention and whether to log request bodies (logs contain full prompts)
 3. Use an API key from a Google Cloud project **with billing enabled** (free-tier input may be used to improve Google products), and set budget alerts (e.g. $8 and $10)
 4. Add a WAF rate limiting rule for `/oauth/register` (open Dynamic Client Registration could otherwise fill KV)
+5. If the worker shares a zone with another site, scope WAF, bot and AI crawler rules by hostname so they don't block MCP clients on `/mcp`, `/oauth/*` and `/.well-known/*`, and turn on HSTS for the zone
 
 ## Run locally
 
@@ -38,7 +39,7 @@ A personal memory MCP server on Cloudflare Workers. AI tools (Claude, ChatGPT, C
 2. Create a second GitHub OAuth App with `https://<your-worker>/auth/github/mcp` and `https://<your-worker>/auth/github/admin`
 3. Set each key from `.dev.vars.example` with `pnpm wrangler secret put <NAME>`
 
-After deploying this version, existing MCP connections must reconnect once (tokens now carry the numeric GitHub ID).
+After deploying this version, existing MCP connections must reconnect once (tokens now carry the numeric GitHub ID). Admin sessions use `__Host-` cookies over HTTPS, so sign in to the admin UI again after upgrading from a version without them.
 
 ## Using it from AI tools
 

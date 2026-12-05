@@ -225,7 +225,7 @@ CREATE VIRTUAL TABLE messages_fts USING fts5(
 | 入口 | 認証 |
 |---|---|
 | `/mcp` | OAuth のアクセストークン。GitHub のユーザー ID が `ALLOWED_GITHUB_USER_ID` と一致したときだけ発行する |
-| `/api/*` | 署名付き Cookie のセッション。毎リクエスト `ALLOWED_GITHUB_USER_ID` と照合する |
+| `/api/*` | 署名付き Cookie のセッション。毎リクエスト `ALLOWED_GITHUB_USER_ID` と照合する。HTTPS では Cookie 名に `__Host-` を付け、同じサイトの別サブドメインから同名 Cookie を送り込まれないようにする |
 | `/oauth/register`、CIMD | 誰でも呼べる（MCP 仕様どおり）。トークンは自分が同意して GitHub 認証を通ったときにしか発行されない |
 
 LLM を呼ぶ処理はすべて認証の後ろに置く。認証なしで課金を発生させる経路を作らない。
