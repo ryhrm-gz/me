@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeDateFact, formatTokyo, parseTokyoDateTime, resolveRelativeDates, tokyoToday } from "../worker/memory/dates";
+import { describeDateFact, formatTokyo, isDateString, parseTokyoDateTime, resolveRelativeDates, tokyoToday } from "../worker/memory/dates";
 
 const REF = "2026-12-05"; // Saturday
 const facts = (q: string) => resolveRelativeDates(q, REF).map(describeDateFact);
@@ -46,6 +46,134 @@ describe("resolveRelativeDates", () => {
   it("returns nothing when there is no date", () => {
     expect(facts("どのエディタを使ってる？")).toEqual([]);
   });
+
+  it("does not false-match hiragana words containing day/year substrings", () => {
+    const falsePositives = [
+      "べんきょう",
+      "かんきょう",
+      "とうきょう",
+      "えいきょう",
+      "じょうきょう",
+      "きょうみ",
+      "きょういく",
+      "きょうつう",
+      "きょうりょく",
+      "きょうだい",
+      "きょうか",
+      "きょうかい",
+      "きょうと",
+      "きょうと旅行",
+      "きょうとの天気",
+      "しんきのう",
+      "きのうてき",
+      "きのうせい",
+      "きのうする",
+      "アプリのきのう",
+      "ああした",
+      "あしたば",
+      "本をあさっていた",
+      "にきょう",
+      "、にきょう",
+    ];
+    for (const q of falsePositives) {
+      expect(facts(q), q).toEqual([]);
+    }
+  });
+
+  it("matches hiragana relative words in natural sentence contexts", () => {
+    expect(facts("きょう何した？")).toEqual(["きょう = 2026-12-05"]);
+    expect(facts("きょうの予定")).toEqual(["きょう = 2026-12-05"]);
+    expect(facts("きょうは雨")).toEqual(["きょう = 2026-12-05"]);
+    expect(facts("きょうから休み")).toEqual(["きょう = 2026-12-05"]);
+    expect(facts("きのうどこ行った？")).toEqual(["きのう = 2026-12-04"]);
+    expect(facts("きのうときょう")).toEqual(["きのう = 2026-12-04", "きょう = 2026-12-05"]);
+    expect(facts("きょうとあした")).toEqual(["きょう = 2026-12-05", "あした = 2026-12-06"]);
+    expect(facts("きょうと明日")).toEqual(["きょう = 2026-12-05", "明日 = 2026-12-06"]);
+    expect(facts("私はきのう東京に行った")).toEqual(["きのう = 2026-12-04"]);
+    expect(facts("あしたは休み")).toEqual(["あした = 2026-12-06"]);
+    expect(facts("あさっての予定")).toEqual(["あさって = 2026-12-07"]);
+    expect(facts("おととしの夏")).toEqual(["おととし = 2024-01-01〜2024-12-31"]);
+    expect(facts("きょう、とうきょうでべんきょうした")).toEqual(["きょう = 2026-12-05"]);
+  });
+
+  it("enforces English word boundaries", () => {
+    const falsePositives = [
+      "photoday",
+      "todayish",
+      "blast week",
+      "last weekly",
+      "blast monday",
+      "myyesterday",
+      "foo_today",
+      "1.5 days ago",
+      "1,000 years ago",
+      "v3 days ago",
+      "3 days agone",
+      "0 days ago",
+    ];
+    for (const q of falsePositives) {
+      expect(facts(q), q).toEqual([]);
+    }
+
+    expect(facts("yesterday's meeting")).toEqual(["yesterday = 2026-12-04"]);
+    expect(facts("todayの予定")).toEqual(["today = 2026-12-05"]);
+    expect(facts("last friday")).toEqual(["last friday = 2026-11-27"]);
+    expect(facts("last week")).toEqual(["last week = 2026-11-23〜2026-11-29"]);
+  });
+
+  it("resolves weekend expressions while preserving weekday matches", () => {
+    expect(facts("先週末")).toEqual(["先週末 = 2026-11-28〜2026-11-29"]);
+    expect(facts("今週末")).toEqual(["今週末 = 2026-12-05〜2026-12-06"]);
+    expect(facts("来週末")).toEqual(["来週末 = 2026-12-12〜2026-12-13"]);
+    expect(facts("先々週末")).toEqual(["先々週末 = 2026-11-21〜2026-11-22"]);
+    expect(facts("再来週末")).toEqual(["再来週末 = 2026-12-19〜2026-12-20"]);
+    expect(facts("先週の週末")).toEqual(["先週の週末 = 2026-11-28〜2026-11-29"]);
+    expect(facts("今週の土日")).toEqual(["今週の土日 = 2026-12-05〜2026-12-06"]);
+    expect(facts("last weekend")).toEqual(["last weekend = 2026-11-28〜2026-11-29"]);
+    expect(facts("this weekend")).toEqual(["this weekend = 2026-12-05〜2026-12-06"]);
+    expect(facts("next weekend")).toEqual(["next weekend = 2026-12-12〜2026-12-13"]);
+    expect(facts("先週の土曜日")).toEqual(["先週の土曜日 = 2026-11-28"]);
+  });
+
+  it("handles quantifier and numeric edge cases safely", () => {
+    const ignored = [
+      "数十日前",
+      "数十年前",
+      "数十ヶ月前",
+      "数十週間前",
+      "百十日前",
+      "二百五日前",
+      "何十日前",
+      "幾十年前",
+      "1.5日前",
+      "1,000年前",
+      "10日前後",
+      "2週間前後",
+      "1年前後",
+      "0日前",
+      "〇日前",
+      "〇十日前",
+      "一十日前",
+      "十〇日前",
+      "二十〇日前",
+      "9999999999日前",
+      "今年度",
+      "来年度",
+    ];
+    for (const q of ignored) {
+      expect(facts(q), q).toEqual([]);
+    }
+
+    expect(facts("数日前")).toEqual(["数日前 = 2026-12-02"]);
+    expect(facts("二十五日前")).toEqual(["二十五日前 = 2026-11-10"]);
+    expect(facts("約3日前")).toEqual(["3日前 = 2026-12-02"]);
+  });
+
+  it("returns nothing when referenceDate is invalid", () => {
+    expect(resolveRelativeDates("昨日", "2026-02-31")).toEqual([]);
+    expect(resolveRelativeDates("昨日", "2026-02-29")).toEqual([]);
+    expect(resolveRelativeDates("昨日", "not-a-date")).toEqual([]);
+  });
 });
 
 describe("Tokyo time conversion", () => {
@@ -54,7 +182,38 @@ describe("Tokyo time conversion", () => {
     expect(new Date(ms).toISOString()).toBe("2026-12-04T15:00:00.000Z");
     expect(formatTokyo(ms)).toBe("2026-12-05");
     expect(formatTokyo(parseTokyoDateTime("2026-12-05T09:30")!)).toBe("2026-12-05 09:30");
+    expect(formatTokyo(parseTokyoDateTime("2026-12-05 09:30")!)).toBe("2026-12-05 09:30");
+    expect(formatTokyo(parseTokyoDateTime("2024-02-29")!)).toBe("2024-02-29");
+    expect(formatTokyo(parseTokyoDateTime("2000-02-29")!)).toBe("2000-02-29");
     expect(parseTokyoDateTime("not a date")).toBeNull();
+  });
+
+  it("rejects non-existent calendar dates, invalid times, and trailing garbage", () => {
+    const invalid = [
+      "2026-02-29",
+      "2026-02-31",
+      "2026-04-31",
+      "2026-99-99",
+      "1900-02-29",
+      "0050-01-01",
+      "2026-12-05T24:00",
+      "2026-12-05T12:60",
+      "2026-12-05foo",
+      "2026-12-05T9:30",
+    ];
+    for (const s of invalid) {
+      expect(parseTokyoDateTime(s), s).toBeNull();
+    }
+  });
+
+  it("validates strict calendar dates in isDateString", () => {
+    expect(isDateString("2026-12-05")).toBe(true);
+    expect(isDateString("2024-02-29")).toBe(true);
+    expect(isDateString("2000-02-29")).toBe(true);
+
+    for (const s of ["2026-02-29", "2026-02-31", "2026-04-31", "2026-99-99", "1900-02-29", "0050-01-01", "2026-12-05T09:30"]) {
+      expect(isDateString(s), s).toBe(false);
+    }
   });
 
   it("uses the Tokyo date for today", () => {
