@@ -1,0 +1,1 @@
+CREATE INDEX `memories_status_type_event_at` ON `memories` (`status`,`type`,`event_at`);
