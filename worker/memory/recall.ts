@@ -1,6 +1,6 @@
 import * as v from "valibot";
 import type { Memory } from "../db/schema";
-import { describeDateFact, isDateString, resolveRelativeDates, tokyoToday } from "./dates";
+import { describeDateFact, isDateString, mergeDateRanges, resolveRelativeDates, tokyoToday } from "./dates";
 import { embedTexts } from "./embed";
 import { llmJson } from "./llm";
 import { ANALYZE_SYSTEM } from "./prompts";
@@ -8,10 +8,12 @@ import { activeTopicKeys, getMemories, toView, type MemoryView } from "./store";
 
 const RRF_K = 60;
 const ROUTE_LIMIT = 20;
+const MAX_DATE_RANGES = 10;
 
 // §7.2 route weights
 export const WEIGHTS = {
   key: 3.0,
+  dateRange: 2.0,
   memoriesFts: 1.0,
   queryVector: 1.0,
   hydeVector: 1.0,
@@ -35,12 +37,30 @@ export async function recall(env: Env, query: string, opts: { referenceDate?: st
   const referenceDate = opts.referenceDate && isDateString(opts.referenceDate) ? opts.referenceDate : tokyoToday();
   const limit = Math.min(Math.max(opts.limit ?? 10, 1), 30);
 
-  // 1. Query analysis and query embedding in parallel. Either may fail without failing recall.
+  // 1. Resolve relative dates in code, then run query analysis and query embedding in parallel.
+  // Either analysis or embedding may fail without failing recall.
+  const resolvedDates = resolveRelativeDates(query, referenceDate);
+  const dateFacts = resolvedDates.map(describeDateFact);
+  const dateRanges = mergeDateRanges(resolvedDates);
+
   const keysPromise = activeTopicKeys(env);
   const [keys, analysis, queryVector] = await Promise.all([
     keysPromise,
     keysPromise
-      .then((existing) => llmJson(env, "analyze", ANALYZE_SYSTEM, { today: referenceDate, existing_topic_keys: existing, question: query }, AnalysisSchema))
+      .then((existing) =>
+        llmJson(
+          env,
+          "analyze",
+          ANALYZE_SYSTEM,
+          {
+            today: referenceDate,
+            ...(dateFacts.length > 0 ? { date_facts: dateFacts } : {}),
+            existing_topic_keys: existing,
+            question: query,
+          },
+          AnalysisSchema,
+        ),
+      )
       .catch(() => null),
     embedTexts(env, [query])
       .then((v) => v[0]!)
@@ -58,8 +78,9 @@ export async function recall(env: Env, query: string, opts: { referenceDate?: st
   const knownKeys = new Set(keys);
   const candidateKeys = (analysis?.topic_keys ?? []).filter((k) => knownKeys.has(k));
 
-  const [byKey, byFts, byQueryVec, byHydeVec, byMessages] = await Promise.all([
+  const [byKey, byDateRange, byFts, byQueryVec, byHydeVec, byMessages] = await Promise.all([
     route("key", searchByKeys(env, candidateKeys)),
+    dateRanges.length ? route("date_range", searchByDateRanges(env, dateRanges)) : [],
     route("memories_fts", searchMemoriesText(env, terms)),
     queryVector ? route("query_vector", searchVector(env, queryVector)) : [],
     hydeVector ? route("hyde_vector", searchVector(env, hydeVector)) : [],
@@ -69,6 +90,7 @@ export async function recall(env: Env, query: string, opts: { referenceDate?: st
   // 3. Reciprocal rank fusion
   const scores = rrf([
     { weight: WEIGHTS.key, ids: byKey },
+    { weight: WEIGHTS.dateRange, ids: byDateRange },
     { weight: WEIGHTS.memoriesFts, ids: byFts },
     { weight: WEIGHTS.queryVector, ids: byQueryVec },
     { weight: WEIGHTS.hydeVector, ids: byHydeVec },
@@ -77,9 +99,6 @@ export async function recall(env: Env, query: string, opts: { referenceDate?: st
 
   const rows = (await getMemories(env, [...scores.keys()])).filter((m) => m.status === "active");
   const ranked = rankRows(rows, scores).slice(0, limit);
-
-  // 4. Relative dates resolved in code
-  const dateFacts = resolveRelativeDates(query, referenceDate).map(describeDateFact);
 
   return {
     reference_date: referenceDate,
@@ -158,6 +177,21 @@ async function searchByKeys(env: Env, keys: string[]): Promise<string[]> {
     .all<{ id: string; topic_key: string }>();
   // Keep the order the analysis returned the keys in
   return keys.flatMap((k) => results.filter((r) => r.topic_key === k).map((r) => r.id));
+}
+
+async function searchByDateRanges(env: Env, ranges: [number, number][]): Promise<string[]> {
+  const bounded = ranges.slice(0, MAX_DATE_RANGES);
+  if (bounded.length === 0) return [];
+  const clauses = bounded.map((_, i) => `(event_at >= ?${i * 2 + 1} AND event_at < ?${i * 2 + 2})`);
+  const limitParam = bounded.length * 2 + 1;
+  const { results } = await env.DB.prepare(
+    `SELECT id FROM memories
+     WHERE status = 'active' AND type = 'event' AND (${clauses.join(" OR ")})
+     ORDER BY event_at DESC, updated_at DESC LIMIT ?${limitParam}`,
+  )
+    .bind(...bounded.flat(), ROUTE_LIMIT)
+    .all<{ id: string }>();
+  return results.map((r) => r.id);
 }
 
 async function searchMemoriesText(env: Env, terms: string[]): Promise<string[]> {
