@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { Memory, MemoryStatus, MemoryType } from "../worker/db/schema";
 import { parseTokyoDateTime } from "../worker/memory/dates";
-import { rankRows, recall, rrf, searchTerms, splitTerms } from "../worker/memory/recall";
+import { buildDateRangeQuery, dateRangeWeight, rankRows, recall, rrf, searchTerms, splitTerms, WEIGHTS } from "../worker/memory/recall";
 
 describe("rrf", () => {
   it("adds weighted reciprocal ranks", () => {
@@ -34,6 +34,31 @@ describe("search terms", () => {
   it("sends 3+ character terms to FTS and shorter ones to LIKE", () => {
     expect(splitTerms(["エディタ", "OS", 'a"bc'])).toEqual({ fts: '"エディタ" OR "a""bc"', short: ["OS"] });
     expect(splitTerms(["車"])).toEqual({ fts: null, short: ["車"] });
+  });
+});
+
+describe("date range weighting and query builder", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it("scales dateRange weight down as the covered span grows", () => {
+    expect(dateRangeWeight([])).toBe(0);
+    expect(dateRangeWeight([[0, DAY]])).toBe(WEIGHTS.dateRange.day);
+    expect(dateRangeWeight([[0, 2 * DAY]])).toBe(WEIGHTS.dateRange.week);
+    expect(dateRangeWeight([[0, 7 * DAY]])).toBe(WEIGHTS.dateRange.week);
+    expect(dateRangeWeight([[0, 30 * DAY]])).toBe(WEIGHTS.dateRange.month);
+    expect(dateRangeWeight([[0, 35 * DAY]])).toBe(WEIGHTS.dateRange.month);
+    expect(dateRangeWeight([[0, 365 * DAY]])).toBe(WEIGHTS.dateRange.broad);
+  });
+
+  it("keeps the latest 10 date ranges when exceeding MAX_DATE_RANGES", () => {
+    expect(buildDateRangeQuery([])).toBeNull();
+    const twelve: [number, number][] = Array.from({ length: 12 }, (_, i) => [i * 10, i * 10 + 5]);
+    const q = buildDateRangeQuery(twelve)!;
+    // Expect ranges 2..11 (latest 10) plus LIMIT
+    expect(q.params).toHaveLength(21);
+    expect(q.params[0]).toBe(20);
+    expect(q.params[19]).toBe(115);
+    expect(q.params[20]).toBe(20);
   });
 });
 
@@ -116,13 +141,21 @@ function mockEnv(
   DB: unknown,
   opts: {
     analyze?: (payload: AnalyzePayload) => { topic_keys: string[]; terms: string[]; hyde: string } | null;
-    vectorMatches?: string[];
+    vectorSearch?: (text: string) => string[];
+    embedded?: string[];
   } = {},
 ) {
+  const embedded = opts.embedded ?? [];
   const AI = {
     async run(model: string, input: { messages?: { role: string; content: string }[]; text?: string[] }) {
       if (model === "@cf/baai/bge-m3") {
-        return { data: (input.text ?? []).map(() => [0.1, 0.2]) };
+        const texts = input.text ?? [];
+        const data = texts.map((t) => {
+          const idx = embedded.length;
+          embedded.push(t);
+          return [idx];
+        });
+        return { data };
       }
       if (!opts.analyze) throw new Error("analyze disabled");
       const userMsg = input.messages?.find((m) => m.role === "user")?.content ?? "{}";
@@ -132,8 +165,9 @@ function mockEnv(
     },
   };
   const VECTORIZE = {
-    async query() {
-      return { matches: (opts.vectorMatches ?? []).map((id) => ({ id, score: 0.9 })) };
+    async query(vector: number[]) {
+      const text = embedded[vector[0] ?? -1] ?? "";
+      return { matches: (opts.vectorSearch?.(text) ?? []).map((id) => ({ id, score: 0.9 })) };
     },
   };
   return { DB, AI, VECTORIZE, AI_GATEWAY_ID: "gw" } as unknown as Env;
@@ -211,10 +245,66 @@ describe("recall with resolved relative dates", () => {
     });
 
     const ramenRes = await recall(env, "先月行ったラーメン屋", { referenceDate: REF });
-    expect(ramenRes.results.map((r) => r.id)).toEqual(["e_last_month_ramen", "e_last_month_other", "e_oct_ramen"]);
+    expect(ramenRes.results.map((r) => r.id)).toEqual(["e_last_month_ramen", "e_oct_ramen", "e_last_month_other"]);
 
     const editorRes = await recall(env, "今日使っているエディタは？", { referenceDate: REF });
     expect(editorRes.results[0]?.id).toBe("f_editor");
+  });
+
+  it("does not let broad year-range events crowd out a single-route HyDE/vector hit", async () => {
+    const { sqlite, DB } = createTestDb();
+    for (let day = 1; day <= 20; day++) {
+      insertMemory(sqlite, {
+        id: `e_dec_${day}`,
+        summary: `12月の雑記 ${day}`,
+        eventAt: `2025-12-${String(day).padStart(2, "0")}`,
+      });
+    }
+    // Older event in the same year, outside the top 20 dateRange window, matched only by HyDE vector
+    insertMemory(sqlite, { id: "e_birthday", summary: "家族でお祝いした", eventAt: "2025-03-10" });
+
+    const embedded: string[] = [];
+    const hydeSentence = "ユーザーは 2025-03-10 の誕生日に家族とお祝いした。";
+    const env = mockEnv(DB, {
+      embedded,
+      analyze: () => ({ topic_keys: [], terms: [], hyde: hydeSentence }),
+      vectorSearch: (text) => (text === hydeSentence ? ["e_birthday"] : []),
+    });
+
+    const res = await recall(env, "去年の誕生日に何した？", { referenceDate: REF });
+    expect(res.date_facts).toEqual(["去年 = 2025-01-01〜2025-12-31"]);
+    expect(embedded).toEqual(["去年の誕生日に何した？", hydeSentence]);
+    expect(res.results[0]?.id).toBe("e_birthday");
+    expect(res.results).toHaveLength(10);
+  });
+
+  it("falls back cleanly when the date_range route fails", async () => {
+    const { sqlite, DB } = createTestDb();
+    insertMemory(sqlite, { id: "e_last_month_ramen", summary: "新宿のラーメン屋に行った", eventAt: "2026-11-10" });
+
+    const failingDb = {
+      prepare(query: string) {
+        const stmt = DB.prepare(query);
+        if (!query.includes("event_at >=")) return stmt;
+        return {
+          ...stmt,
+          bind(...args: unknown[]) {
+            stmt.bind(...args);
+            return this;
+          },
+          async all() {
+            throw new Error("simulated D1 date_range error");
+          },
+        };
+      },
+    };
+
+    const env = mockEnv(failingDb, {
+      analyze: () => ({ topic_keys: [], terms: ["ラーメン屋"], hyde: "" }),
+    });
+    const res = await recall(env, "先月行ったラーメン屋", { referenceDate: REF });
+    expect(res.date_facts).toEqual(["先月 = 2026-11-01〜2026-11-30"]);
+    expect(res.results.map((r) => r.id)).toEqual(["e_last_month_ramen"]);
   });
 
   it("does not pull in events when the query has no relative dates", async () => {
@@ -227,26 +317,17 @@ describe("recall with resolved relative dates", () => {
     expect(res.results.map((r) => r.id)).toEqual(["f_editor"]);
   });
 
-  it("uses memories_status_type_event_at index for date range queries", () => {
+  it("uses memories_status_type_event_at index with range bounds for date range queries", () => {
     const { sqlite } = createTestDb();
-    const single = sqlite
-      .prepare(
-        `EXPLAIN QUERY PLAN
-         SELECT id FROM memories
-         WHERE status = 'active' AND type = 'event' AND ((event_at >= ?1 AND event_at < ?2))
-         ORDER BY event_at DESC, updated_at DESC LIMIT ?3`,
-      )
-      .all(1, 2, 20) as { detail: string }[];
-    expect(single.some((r) => r.detail.includes("memories_status_type_event_at"))).toBe(true);
+    const single = buildDateRangeQuery([[1, 2]])!;
+    const singlePlan = sqlite.prepare(`EXPLAIN QUERY PLAN ${single.sql}`).all(...single.params) as { detail: string }[];
+    expect(singlePlan.some((r) => r.detail.includes("memories_status_type_event_at") && r.detail.includes("event_at>?"))).toBe(true);
 
-    const multi = sqlite
-      .prepare(
-        `EXPLAIN QUERY PLAN
-         SELECT id FROM memories
-         WHERE status = 'active' AND type = 'event' AND ((event_at >= ?1 AND event_at < ?2) OR (event_at >= ?3 AND event_at < ?4))
-         ORDER BY event_at DESC, updated_at DESC LIMIT ?5`,
-      )
-      .all(1, 2, 3, 4, 20) as { detail: string }[];
-    expect(multi.some((r) => r.detail.includes("memories_status_type_event_at"))).toBe(true);
+    const multi = buildDateRangeQuery([
+      [1, 2],
+      [3, 4],
+    ])!;
+    const multiPlan = sqlite.prepare(`EXPLAIN QUERY PLAN ${multi.sql}`).all(...multi.params) as { detail: string }[];
+    expect(multiPlan.some((r) => r.detail.includes("memories_status_type_event_at") && r.detail.includes("event_at>?"))).toBe(true);
   });
 });
