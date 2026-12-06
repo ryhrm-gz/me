@@ -1,12 +1,13 @@
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import app from "./app";
+import { withSecurityHeaders } from "./headers";
 import { mcpApiHandler } from "./mcp";
 
 // Created lazily on the first request so that the resource URL can come from env.PUBLIC_URL
 let provider: OAuthProvider<Env> | undefined;
 
 export default {
-  fetch(request, env, ctx) {
+  async fetch(request, env, ctx) {
     provider ??= new OAuthProvider<Env>({
       apiRoute: "/mcp",
       apiHandler: mcpApiHandler,
@@ -22,6 +23,6 @@ export default {
         authorization_servers: [env.PUBLIC_URL],
       },
     });
-    return provider.fetch(request, env, ctx);
+    return withSecurityHeaders(await provider.fetch(request, env, ctx));
   },
 } satisfies ExportedHandler<Env>;

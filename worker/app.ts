@@ -8,6 +8,7 @@ import type { CookieOptions } from "hono/utils/cookie";
 import { AuthorizationError, type OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { renderConsentPage } from "./consent";
 import { githubAuthorizeUrl, verifyGitHubUser } from "./github";
+import { applySecurityHeaders, withSecurityHeaders } from "./headers";
 import { randomToken } from "./util";
 import { adminApi } from "./admin";
 
@@ -30,23 +31,16 @@ const cookieOptions = (c: Context): CookieOptions =>
   isHttps(c.req.url) ? { prefix: "host", path: "/", secure: true } : { path: "/", secure: false };
 const cookiePrefix = (c: Context) => (isHttps(c.req.url) ? "host" : undefined);
 
-// Defaults for every response from this app. Headers a handler already set win
-// (the library's consent page sends its own frame protection). The SPA assets get the same set from public/_headers.
-const SECURITY_HEADERS: Record<string, string> = {
-  "X-Frame-Options": "DENY",
-  "Content-Security-Policy": "frame-ancestors 'none'",
-  "X-Content-Type-Options": "nosniff",
-  // Not no-referrer: that makes browsers send "Origin: null" on same-origin POSTs, which the CSRF check rejects
-  "Referrer-Policy": "same-origin",
-  "X-Robots-Tag": "noindex, nofollow",
-};
-
 const app = new Hono<AppEnv>();
 
 app.use("*", async (c, next) => {
   await next();
-  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
-    if (!c.res.headers.has(name)) c.res.headers.set(name, value);
+  try {
+    applySecurityHeaders(c.res.headers);
+  } catch {
+    c.res = withSecurityHeaders(c.res);
+    // Hono's `c.res = ...` copies prior headers onto the new Response; re-apply on the now-mutable headers
+    applySecurityHeaders(c.res.headers);
   }
 });
 
