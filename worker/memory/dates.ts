@@ -27,16 +27,37 @@ export function formatTokyo(ms: number): string {
 /** Parses "YYYY-MM-DD" or "YYYY-MM-DDTHH:mm" in Asia/Tokyo into epoch ms, or null. */
 export function parseTokyoDateTime(value: string | null | undefined): number | null {
   if (!value) return null;
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(value.trim());
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?$/.exec(value.trim());
   if (!m) return null;
-  const [, y, mo, d, h = "0", mi = "0"] = m;
-  const utc = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi));
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4] ?? "0");
+  const minute = Number(m[5] ?? "0");
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return null;
+  }
+  const utc = Date.UTC(year, month - 1, day, hour, minute);
   if (Number.isNaN(utc)) return null;
+  const dt = new Date(utc);
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day ||
+    dt.getUTCHours() !== hour ||
+    dt.getUTCMinutes() !== minute
+  ) {
+    return null;
+  }
   return utc - JST_OFFSET_MS;
 }
 
 export function isDateString(value: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && parseTokyoDateTime(value) !== null;
+}
+
+function isValidCalDate(d: CalDate): boolean {
+  return !Number.isNaN(d.getTime()) && d.getUTCFullYear() >= 1000 && d.getUTCFullYear() <= 9999;
 }
 
 function calDate(ymd: string): CalDate {
@@ -50,6 +71,16 @@ function addDays(d: CalDate, n: number): CalDate {
 function weekStart(d: CalDate): CalDate {
   const dow = (d.getUTCDay() + 6) % 7; // Monday = 0
   return addDays(d, -dow);
+}
+
+function weekRange(d: CalDate, offset: number): [CalDate, CalDate] {
+  const start = addDays(weekStart(d), offset * 7);
+  return [start, addDays(start, 6)];
+}
+
+function weekendRange(d: CalDate, offset: number): [CalDate, CalDate] {
+  const sat = addDays(weekStart(d), offset * 7 + 5);
+  return [sat, addDays(sat, 1)];
 }
 
 function monthRange(d: CalDate, offset: number): [CalDate, CalDate] {
@@ -73,87 +104,99 @@ function parseNumber(s: string): number {
   if (tenIdx === -1) return KANJI_DIGITS[s] ?? NaN;
   const tens = tenIdx === 0 ? 1 : (KANJI_DIGITS[s.slice(0, tenIdx)] ?? NaN);
   const ones = tenIdx === s.length - 1 ? 0 : (KANJI_DIGITS[s.slice(tenIdx + 1)] ?? NaN);
+  if (tenIdx > 0 && !(tens >= 2)) return NaN;
+  if (tenIdx < s.length - 1 && ones === 0) return NaN;
   return tens * 10 + ones;
 }
 
 const WEEKDAYS = "月火水木金土日";
 const EN_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 const NUM = "(\\d+|[〇一二三四五六七八九十]+|数)";
+const NUM_BOUNDARY = "(?<![0-9.〇一二三四五六七八九十百千万億数何幾])(?<!\\d,)";
+const DIR = "(前(?!後)|後)";
 
-const RELATIVE_WEEK: Record<string, number> = { 先々週: -2, 先週: -1, 今週: 0, 来週: 1, 再来週: 2, "last week": -1, "this week": 0, "next week": 1 };
-const RELATIVE_MONTH: Record<string, number> = { 先々月: -2, 先月: -1, 今月: 0, 来月: 1, 再来月: 2, "last month": -1, "this month": 0, "next month": 1 };
-const RELATIVE_YEAR: Record<string, number> = { 一昨年: -2, おととし: -2, 去年: -1, 昨年: -1, 今年: 0, 来年: 1, 再来年: 2, "last year": -1, "this year": 0, "next year": 1 };
-const RELATIVE_DAY: Record<string, number> = {
-  一昨日: -2, おととい: -2, 昨日: -1, きのう: -1, 今日: 0, きょう: 0, 本日: 0, 明日: 1, あした: 1, 明後日: 2, あさって: 2,
-  yesterday: -1, today: 0, tomorrow: 1,
-};
+const HIRA = "[\\p{Script=Hiragana}ー]";
+const WORD_CHAR = "[\\p{L}\\p{N}ー]";
+// Allow mid-sentence hiragana date words only after a content word + particle (excluding "の", e.g. "アプリのきのう")
+const HIRA_LEFT = `(?:(?<!${HIRA})|(?<=${WORD_CHAR}(?:[はがをにでとも]|から|まで)))`;
+const DATE_AFTER_COORD = "(?:一昨日|おととい|昨日|きのう|今日|きょう|本日|明日|あした|明後日|あさって|一昨年|おととし|去年|昨年|今年|来年|再来年)";
+// Allow particles/copula/coordinating dates after hiragana words while rejecting lexical words (e.g. "きょうみ", "きょうと", "きのうする")
+const HIRA_RIGHT = `(?:(?!${HIRA})|(?=[はがをにでのも]|から|まで|って|だけ|こそ|ごろ|くらい|ぐらい|など|とか|です|でした|だった|だよ|だね|でしょ|じゃない|どこ|なに|だれ|[とや]${DATE_AFTER_COORD}))`;
+
+const JA_RELATIVE_WEEK: Record<string, number> = { 先々週: -2, 先週: -1, 今週: 0, 来週: 1, 再来週: 2 };
+const EN_RELATIVE_WEEK: Record<string, number> = { "last week": -1, "this week": 0, "next week": 1 };
+const JA_RELATIVE_MONTH: Record<string, number> = { 先々月: -2, 先月: -1, 今月: 0, 来月: 1, 再来月: 2 };
+const EN_RELATIVE_MONTH: Record<string, number> = { "last month": -1, "this month": 0, "next month": 1 };
+const JA_RELATIVE_YEAR: Record<string, number> = { 一昨年: -2, 去年: -1, 昨年: -1, 今年: 0, 来年: 1, 再来年: 2 };
+const HIRA_RELATIVE_YEAR: Record<string, number> = { おととし: -2 };
+const EN_RELATIVE_YEAR: Record<string, number> = { "last year": -1, "this year": 0, "next year": 1 };
+const JA_RELATIVE_DAY: Record<string, number> = { 一昨日: -2, 昨日: -1, 今日: 0, 本日: 0, 明日: 1, 明後日: 2 };
+const HIRA_RELATIVE_DAY: Record<string, number> = { おととい: -2, きのう: -1, きょう: 0, あした: 1, あさって: 2 };
+const EN_RELATIVE_DAY: Record<string, number> = { yesterday: -1, today: 0, tomorrow: 1 };
 
 type Rule = { re: RegExp; resolve: (m: RegExpExecArray, ref: CalDate) => [CalDate, CalDate] | null };
 
 const keys = (o: Record<string, number>) => Object.keys(o).sort((a, b) => b.length - a.length).join("|");
+const enKeys = (o: Record<string, number>) =>
+  Object.keys(o)
+    .sort((a, b) => b.length - a.length)
+    .map((k) => k.replace(/ /g, "[ \\t]+"))
+    .join("|");
+const normSpace = (s: string) => s.toLowerCase().replace(/[ \t]+/g, " ");
+const enOffset = (s: string) => ({ last: -1, this: 0, next: 1 })[s.toLowerCase() as "last" | "this" | "next"];
+const dayOffset = (ref: CalDate, offset: number): [CalDate, CalDate] => {
+  const d = addDays(ref, offset);
+  return [d, d];
+};
+
+const jaUnitRule = (unitRe: string, resolveUnit: (offset: number, ref: CalDate) => [CalDate, CalDate]): Rule => ({
+  re: new RegExp(`${NUM_BOUNDARY}${NUM}\\s*${unitRe}${DIR}`, "g"),
+  resolve: (m, ref) => {
+    const n = parseNumber(m[1]!);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return resolveUnit(m[2] === "前" ? -n : n, ref);
+  },
+});
 
 // Ordered from most to least specific; earlier matches win over overlapping later ones
 const RULES: Rule[] = [
   {
-    re: new RegExp(`(${keys(RELATIVE_WEEK)})の?([${WEEKDAYS}])曜日?`, "gi"),
+    re: new RegExp(`(${keys(JA_RELATIVE_WEEK)})の?([${WEEKDAYS}])曜日?`, "g"),
     resolve: (m, ref) => {
-      const d = addDays(weekStart(ref), RELATIVE_WEEK[m[1]!.toLowerCase()]! * 7 + WEEKDAYS.indexOf(m[2]!));
+      const d = addDays(weekStart(ref), JA_RELATIVE_WEEK[m[1]!]! * 7 + WEEKDAYS.indexOf(m[2]!));
       return [d, d];
     },
   },
   {
-    re: new RegExp(`(last|this|next) (${EN_WEEKDAYS.join("|")})`, "gi"),
+    re: new RegExp(`\\b(last|this|next)[ \\t]+(${EN_WEEKDAYS.join("|")})\\b`, "gi"),
     resolve: (m, ref) => {
-      const offset = { last: -1, this: 0, next: 1 }[m[1]!.toLowerCase() as "last" | "this" | "next"];
-      const d = addDays(weekStart(ref), offset * 7 + EN_WEEKDAYS.indexOf(m[2]!.toLowerCase()));
+      const d = addDays(weekStart(ref), enOffset(m[1]!) * 7 + EN_WEEKDAYS.indexOf(m[2]!.toLowerCase()));
       return [d, d];
     },
   },
   {
-    re: new RegExp(`${NUM}\\s*日(前|後)`, "g"),
-    resolve: (m, ref) => {
-      const n = parseNumber(m[1]!);
-      if (Number.isNaN(n)) return null;
-      const d = addDays(ref, m[2] === "前" ? -n : n);
-      return [d, d];
-    },
+    re: new RegExp(`(${keys(JA_RELATIVE_WEEK)})(?:末|の週末|の?土日)`, "g"),
+    resolve: (m, ref) => weekendRange(ref, JA_RELATIVE_WEEK[m[1]!]!),
   },
   {
-    re: new RegExp(`${NUM}\\s*週間?(前|後)`, "g"),
-    resolve: (m, ref) => {
-      const n = parseNumber(m[1]!);
-      if (Number.isNaN(n)) return null;
-      const start = addDays(weekStart(ref), (m[2] === "前" ? -n : n) * 7);
-      return [start, addDays(start, 6)];
-    },
+    re: /\b(last|this|next)[ \t]+weekend\b/gi,
+    resolve: (m, ref) => weekendRange(ref, enOffset(m[1]!)),
   },
+  jaUnitRule("日", (n, ref) => dayOffset(ref, n)),
+  jaUnitRule("週間?", (n, ref) => weekRange(ref, n)),
+  jaUnitRule("[かヶカヵケ箇]?月", (n, ref) => monthRange(ref, n)),
+  jaUnitRule("年", (n, ref) => yearRange(ref, n)),
   {
-    re: new RegExp(`${NUM}\\s*[かヶカヵケ箇]?月(前|後)`, "g"),
+    re: /(?<![\w.])(?<!\d,)(\d+)[ \t]+(day|week|month|year)s?[ \t]+(ago|later)\b/gi,
     resolve: (m, ref) => {
-      const n = parseNumber(m[1]!);
-      return Number.isNaN(n) ? null : monthRange(ref, m[2] === "前" ? -n : n);
-    },
-  },
-  {
-    re: new RegExp(`${NUM}\\s*年(前|後)`, "g"),
-    resolve: (m, ref) => {
-      const n = parseNumber(m[1]!);
-      return Number.isNaN(n) ? null : yearRange(ref, m[2] === "前" ? -n : n);
-    },
-  },
-  {
-    re: /(\d+) (day|week|month|year)s? (ago|later)/gi,
-    resolve: (m, ref) => {
-      const n = Number(m[1]) * (m[3]!.toLowerCase() === "ago" ? -1 : 1);
+      const raw = Number(m[1]);
+      if (!Number.isFinite(raw) || raw <= 0) return null;
+      const n = raw * (m[3]!.toLowerCase() === "ago" ? -1 : 1);
       switch (m[2]!.toLowerCase()) {
-        case "day": {
-          const d = addDays(ref, n);
-          return [d, d];
-        }
-        case "week": {
-          const start = addDays(weekStart(ref), n * 7);
-          return [start, addDays(start, 6)];
-        }
+        case "day":
+          return dayOffset(ref, n);
+        case "week":
+          return weekRange(ref, n);
         case "month":
           return monthRange(ref, n);
         default:
@@ -161,22 +204,16 @@ const RULES: Rule[] = [
       }
     },
   },
-  {
-    re: new RegExp(keys(RELATIVE_WEEK), "gi"),
-    resolve: (m, ref) => {
-      const start = addDays(weekStart(ref), RELATIVE_WEEK[m[0].toLowerCase()]! * 7);
-      return [start, addDays(start, 6)];
-    },
-  },
-  { re: new RegExp(keys(RELATIVE_MONTH), "gi"), resolve: (m, ref) => monthRange(ref, RELATIVE_MONTH[m[0].toLowerCase()]!) },
-  { re: new RegExp(keys(RELATIVE_YEAR), "gi"), resolve: (m, ref) => yearRange(ref, RELATIVE_YEAR[m[0].toLowerCase()]!) },
-  {
-    re: new RegExp(keys(RELATIVE_DAY), "gi"),
-    resolve: (m, ref) => {
-      const d = addDays(ref, RELATIVE_DAY[m[0].toLowerCase()]!);
-      return [d, d];
-    },
-  },
+  { re: new RegExp(keys(JA_RELATIVE_WEEK), "g"), resolve: (m, ref) => weekRange(ref, JA_RELATIVE_WEEK[m[0]]!) },
+  { re: new RegExp(`\\b(?:${enKeys(EN_RELATIVE_WEEK)})\\b`, "gi"), resolve: (m, ref) => weekRange(ref, EN_RELATIVE_WEEK[normSpace(m[0])]!) },
+  { re: new RegExp(keys(JA_RELATIVE_MONTH), "g"), resolve: (m, ref) => monthRange(ref, JA_RELATIVE_MONTH[m[0]]!) },
+  { re: new RegExp(`\\b(?:${enKeys(EN_RELATIVE_MONTH)})\\b`, "gi"), resolve: (m, ref) => monthRange(ref, EN_RELATIVE_MONTH[normSpace(m[0])]!) },
+  { re: new RegExp(`(?:${keys(JA_RELATIVE_YEAR)})(?!度)`, "g"), resolve: (m, ref) => yearRange(ref, JA_RELATIVE_YEAR[m[0]]!) },
+  { re: new RegExp(`${HIRA_LEFT}(?:${keys(HIRA_RELATIVE_YEAR)})${HIRA_RIGHT}`, "gu"), resolve: (m, ref) => yearRange(ref, HIRA_RELATIVE_YEAR[m[0]]!) },
+  { re: new RegExp(`\\b(?:${enKeys(EN_RELATIVE_YEAR)})\\b`, "gi"), resolve: (m, ref) => yearRange(ref, EN_RELATIVE_YEAR[normSpace(m[0])]!) },
+  { re: new RegExp(keys(JA_RELATIVE_DAY), "g"), resolve: (m, ref) => dayOffset(ref, JA_RELATIVE_DAY[m[0]]!) },
+  { re: new RegExp(`${HIRA_LEFT}(?:${keys(HIRA_RELATIVE_DAY)})${HIRA_RIGHT}`, "gu"), resolve: (m, ref) => dayOffset(ref, HIRA_RELATIVE_DAY[m[0]]!) },
+  { re: new RegExp(`\\b(?:${enKeys(EN_RELATIVE_DAY)})\\b`, "gi"), resolve: (m, ref) => dayOffset(ref, EN_RELATIVE_DAY[normSpace(m[0])]!) },
 ];
 
 /**
@@ -184,6 +221,7 @@ const RULES: Rule[] = [
  * Weeks start on Monday. Example: "先週" on 2026-12-05 → 2026-11-23〜2026-11-29.
  */
 export function resolveRelativeDates(text: string, referenceDate: string): DateFact[] {
+  if (!isDateString(referenceDate)) return [];
   const normalized = text.normalize("NFKC");
   const ref = calDate(referenceDate);
   const taken: [number, number][] = [];
@@ -195,7 +233,7 @@ export function resolveRelativeDates(text: string, referenceDate: string): DateF
       const span: [number, number] = [m.index, m.index + m[0].length];
       if (taken.some(([s, e]) => span[0] < e && s < span[1])) continue;
       const range = rule.resolve(m, ref);
-      if (!range) continue;
+      if (!range || !isValidCalDate(range[0]) || !isValidCalDate(range[1])) continue;
       taken.push(span);
       found.push({ index: m.index, fact: { expression: m[0], start: formatDate(range[0]), end: formatDate(range[1]) } });
     }
