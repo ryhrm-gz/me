@@ -139,8 +139,9 @@ type StoreOptions = { source: string; sourceMessageIds: string[] };
 
 /**
  * Saves extracted memories in one D1 batch. For a topic key that already has an active row,
- * the old row is marked superseded and points at the new one. Instructions from MCP clients
- * are stored as pending until approved in the admin UI.
+ * the old row is marked superseded and points at the new one. Instructions from MCP clients,
+ * as well as MCP updates that would replace an active instruction, are stored as pending
+ * until approved in the admin UI.
  */
 export async function storeExtracted(env: Env, items: ExtractedMemory[], o: StoreOptions): Promise<StoreResult> {
   const now = Date.now();
@@ -171,9 +172,10 @@ export async function storeExtracted(env: Env, items: ExtractedMemory[], o: Stor
 
   for (const item of deduped) {
     const old = item.topic_key ? currentByKey.get(item.topic_key) : undefined;
-    if (old && old.summary === item.summary && old.content === item.content) continue; // nothing new
+    if (old && old.type === item.type && old.summary === item.summary && old.content === item.content) continue; // nothing new
 
-    const status: MemoryStatus = item.type === "instruction" && !fromAdmin ? "pending" : "active";
+    const needsApproval = !fromAdmin && (item.type === "instruction" || old?.type === "instruction");
+    const status: MemoryStatus = needsApproval ? "pending" : "active";
     const row: NewMemory & Memory = {
       id: ulid(now),
       type: item.type,
