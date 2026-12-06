@@ -1,5 +1,6 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { memories, type Memory } from "../db/schema";
+import { normalizeSummary, TOPIC_KEY_RE } from "./extract";
 import { db } from "./store";
 
 export const PROFILE_MAX_CHARS = 4_000;
@@ -50,14 +51,14 @@ function render(rows: Memory[], omitted: number): string {
 
   const groups = new Map<string, Memory[]>();
   for (const m of facts) {
-    const category = m.topicKey?.split(".")[0] ?? "other";
+    const category = m.topicKey && TOPIC_KEY_RE.test(m.topicKey) ? m.topicKey.split(".")[0]! : "other";
     groups.set(category, [...(groups.get(category) ?? []), m]);
   }
   const categories = [...groups.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 
   const sections = [HEADER];
   const section = (title: string, items: Memory[]) => {
-    if (items.length) sections.push(`## ${title}\n\n${items.map((m) => `- ${m.summary}`).join("\n")}`);
+    if (items.length) sections.push(`## ${title}\n\n${items.map((m) => `- ${formatEntry(m.summary)}`).join("\n")}`);
   };
   section("How the user wants you to respond", instructions);
   section("Pinned", pinned);
@@ -72,6 +73,11 @@ function rank(category: string): number {
   if (category === "other") return CATEGORY_ORDER.length + 1;
   const i = CATEGORY_ORDER.indexOf(category);
   return i === -1 ? CATEGORY_ORDER.length : i;
+}
+
+/** Renders a summary as a single-line bullet item that cannot inject Markdown headings. */
+function formatEntry(summary: string): string {
+  return normalizeSummary(summary).replace(/^(#{1,6})(?=\s|$)/, "\\$1");
 }
 
 function capitalize(s: string): string {

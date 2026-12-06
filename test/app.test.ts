@@ -88,3 +88,39 @@ describe("admin cookies", () => {
     expect(tossed.status).toBe(401);
   });
 });
+
+describe("admin memory validation", () => {
+  it("rejects summaries containing only line breaks or NEL", async () => {
+    const value = `12345.${Date.now() + 60_000}`;
+    const hostCookie = (await generateSignedCookie("session", value, SECRET, { prefix: "host" })).split(";")[0]!;
+    const headers = {
+      Cookie: hostCookie,
+      Origin: "https://me.example",
+      "Content-Type": "application/json",
+    };
+
+    const postRes = await app.request(
+      "https://me.example/api/memories",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ type: "fact", summary: "\n\u0085 " }),
+      },
+      noOAuth,
+    );
+    expect(postRes.status).toBe(400);
+    expect(await postRes.json()).toMatchObject({ error: "invalid_request" });
+
+    const patchRes = await app.request(
+      "https://me.example/api/memories/m1",
+      {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ summary: "\n\u0085 " }),
+      },
+      noOAuth,
+    );
+    expect(patchRes.status).toBe(400);
+    expect(await patchRes.json()).toMatchObject({ error: "invalid_request" });
+  });
+});
