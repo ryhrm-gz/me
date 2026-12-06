@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeDateFact, formatTokyo, isDateString, parseTokyoDateTime, resolveRelativeDates, tokyoToday } from "../worker/memory/dates";
+import { describeDateFact, formatTokyo, isDateString, mergeDateRanges, parseTokyoDateTime, resolveRelativeDates, tokyoDateRangeMs, tokyoToday } from "../worker/memory/dates";
 
 const REF = "2026-12-05"; // Saturday
 const facts = (q: string) => resolveRelativeDates(q, REF).map(describeDateFact);
@@ -245,5 +245,39 @@ describe("Tokyo time conversion", () => {
 
   it("uses the Tokyo date for today", () => {
     expect(tokyoToday(Date.parse("2026-12-04T15:30:00Z"))).toBe("2026-12-05");
+  });
+});
+
+describe("date range helpers", () => {
+  it("converts a single day and multi-day range to half-open Tokyo epoch ms", () => {
+    expect(tokyoDateRangeMs({ start: "2026-12-04", end: "2026-12-04" })).toEqual([
+      parseTokyoDateTime("2026-12-04")!,
+      parseTokyoDateTime("2026-12-05")!,
+    ]);
+    expect(tokyoDateRangeMs({ start: "2026-11-23", end: "2026-11-29" })).toEqual([
+      parseTokyoDateTime("2026-11-23")!,
+      parseTokyoDateTime("2026-11-30")!,
+    ]);
+  });
+
+  it("returns null for invalid or reversed date ranges", () => {
+    expect(tokyoDateRangeMs({ start: "invalid", end: "2026-12-04" })).toBeNull();
+    expect(tokyoDateRangeMs({ start: "2026-12-05", end: "2026-12-04" })).toBeNull();
+  });
+
+  it("deduplicates identical ranges, merges adjacent or overlapping ones, and sorts disjoint ranges", () => {
+    expect(mergeDateRanges(resolveRelativeDates("一昨日とおととい", REF))).toEqual([
+      [parseTokyoDateTime("2026-12-03")!, parseTokyoDateTime("2026-12-04")!],
+    ]);
+    expect(mergeDateRanges(resolveRelativeDates("昨日と今日", REF))).toEqual([
+      [parseTokyoDateTime("2026-12-04")!, parseTokyoDateTime("2026-12-06")!],
+    ]);
+    expect(mergeDateRanges(resolveRelativeDates("先週と先週の金曜", REF))).toEqual([
+      [parseTokyoDateTime("2026-11-23")!, parseTokyoDateTime("2026-11-30")!],
+    ]);
+    expect(mergeDateRanges(resolveRelativeDates("昨日と先週の金曜", REF))).toEqual([
+      [parseTokyoDateTime("2026-11-27")!, parseTokyoDateTime("2026-11-28")!],
+      [parseTokyoDateTime("2026-12-04")!, parseTokyoDateTime("2026-12-05")!],
+    ]);
   });
 });
