@@ -2,6 +2,7 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { toStandardJsonSchema } from "@valibot/to-json-schema";
 import * as v from "valibot";
 import { MEMORY_STATUSES, MEMORY_TYPES } from "./db/schema";
+import { applySecurityHeaders, withSecurityHeaders } from "./headers";
 import { buildProfile } from "./memory/context";
 import { isDateString } from "./memory/dates";
 import { unindexMemories } from "./memory/embed";
@@ -150,11 +151,11 @@ function toScopes(scope: GrantAuth["scope"]): string[] {
   return scope ? scope.split(" ") : [];
 }
 
-const jsonError = (status: number, error: string, challenge: string) =>
-  new Response(JSON.stringify({ error }), {
-    status,
-    headers: { "Content-Type": "application/json", "WWW-Authenticate": challenge },
-  });
+const jsonError = (status: number, error: string, challenge: string) => {
+  const headers = new Headers({ "Content-Type": "application/json", "WWW-Authenticate": challenge });
+  applySecurityHeaders(headers);
+  return new Response(JSON.stringify({ error }), { status, headers });
+};
 
 export const mcpApiHandler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext & { auth?: GrantAuth }): Promise<Response> {
@@ -173,6 +174,6 @@ export const mcpApiHandler = {
 
     const clientId = ctx.auth?.clientId ?? "";
     const handler = createMcpHandler(() => buildServer({ env, ctx, scopes, clientId }));
-    return handler.fetch(request, { authInfo: { token: ctx.auth?.token ?? "", clientId, scopes } });
+    return withSecurityHeaders(await handler.fetch(request, { authInfo: { token: ctx.auth?.token ?? "", clientId, scopes } }));
   },
 };

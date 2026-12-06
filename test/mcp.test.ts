@@ -1,4 +1,6 @@
+import { CLIENT_CAPABILITIES_META_KEY, PROTOCOL_VERSION_META_KEY } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SECURITY_HEADERS } from "../worker/headers";
 import { mcpApiHandler } from "../worker/mcp";
 import type { ExtractedMemory } from "../worker/memory/extract";
 import { ADMIN_SOURCE, getMemory, storeExtracted, type MemoryView } from "../worker/memory/store";
@@ -269,5 +271,81 @@ describe("mcpApiHandler", () => {
     expect(ok2.result.isError).toBeUndefined();
     await Promise.all(pending.splice(0));
     expect(errSpy).toHaveBeenCalledWith("vector delete after forget failed");
+  });
+});
+
+function expectMcpSecurityHeaders(headers: Headers, expectedCacheControl?: string) {
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+    expect(headers.get(name)).toBe(value);
+  }
+  if (expectedCacheControl !== undefined) {
+    expect(headers.get("Cache-Control")).toBe(expectedCacheControl);
+  }
+}
+
+describe("mcpApiHandler security headers", () => {
+  it("sets Cache-Control: no-store and security headers on 401 and 403 while preserving WWW-Authenticate", async () => {
+    const unauthReq = new Request("https://me.example/mcp", { method: "POST" });
+    const res401 = await mcpApiHandler.fetch(unauthReq, baseEnv, makeCtx({ githubUserId: "999" }, ["memory:read"]));
+    expect(res401.status).toBe(401);
+    expect(res401.headers.get("WWW-Authenticate")).toBe(`Bearer error="invalid_token"`);
+    expectMcpSecurityHeaders(res401.headers, "no-store");
+
+    const res403 = await mcpApiHandler.fetch(unauthReq, baseEnv, makeCtx({ githubUserId: "12345" }, []));
+    expect(res403.status).toBe(403);
+    expect(res403.headers.get("WWW-Authenticate")).toBe(`Bearer error="insufficient_scope", scope="memory:read"`);
+    expectMcpSecurityHeaders(res403.headers, "no-store");
+  });
+
+  it("prepends no-store on SSE responses while keeping no-transform and security headers", async () => {
+    const req = new Request("https://me.example/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-06-18",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    const res = await mcpApiHandler.fetch(req, baseEnv, makeCtx({ githubUserId: "12345" }, ["memory:read"]));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("text/event-stream");
+    expectMcpSecurityHeaders(res.headers);
+    const cacheTokens = (res.headers.get("Cache-Control") ?? "")
+      .split(",")
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    expect(cacheTokens).toContain("no-store");
+    expect(cacheTokens).toContain("no-transform");
+    expect(cacheTokens.some((t) => t === "public" || t.startsWith("max-age"))).toBe(false);
+    await res.body?.cancel();
+  });
+
+  it("sets Cache-Control: no-store and security headers on JSON responses", async () => {
+    // 2026-07-28 + Mcp-Method + _meta envelope selects the SDK's per-request JSON transport instead of legacy SSE
+    const req = new Request("https://me.example/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "tools/list",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {
+          _meta: {
+            [PROTOCOL_VERSION_META_KEY]: "2026-07-28",
+            [CLIENT_CAPABILITIES_META_KEY]: {},
+          },
+        },
+      }),
+    });
+    const res = await mcpApiHandler.fetch(req, baseEnv, makeCtx({ githubUserId: "12345" }, ["memory:read"]));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("application/json");
+    expectMcpSecurityHeaders(res.headers, "no-store");
   });
 });
