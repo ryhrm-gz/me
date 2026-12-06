@@ -75,9 +75,15 @@ function rank(category: string): number {
   return i === -1 ? CATEGORY_ORDER.length : i;
 }
 
-/** Renders a summary as a single-line bullet item that cannot inject Markdown headings. */
+/** Renders a summary as a single-line bullet item that cannot inject Markdown headings or blocks. */
 function formatEntry(summary: string): string {
-  return normalizeSummary(summary).replace(/^(#{1,6})(?=\s|$)/, "\\$1");
+  return normalizeSummary(summary)
+    .replace(/^(#{1,6})(?=\s|$)/, "\\$1")
+    .replace(/^>/, "\\>")
+    .replace(/^([-+*])(?=\s|$)/, "\\$1")
+    .replace(/^(\d{1,9})([.)])(?=\s|$)/, "$1\\$2")
+    .replace(/^(?:-(?:\s*-)+|([*_])(?:\s*\1){2,})$/, "\\$&")
+    .replace(/^(`{3,}|~{3,})/, "\\$1");
 }
 
 function capitalize(s: string): string {

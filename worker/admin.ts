@@ -34,7 +34,7 @@ async function body<S extends v.GenericSchema>(c: Context<AppEnv>, schema: S): P
 const TopicKey = v.nullable(v.pipe(v.string(), v.trim(), v.toLowerCase(), v.regex(TOPIC_KEY_RE, "topic_key must look like category.subject")));
 const EventAt = v.nullable(v.pipe(v.string(), v.regex(/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2})?$/, "use YYYY-MM-DD or YYYY-MM-DD HH:mm")));
 const Text = (max: number) => v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(max));
-const Summary = v.pipe(v.string(), v.trim(), v.maxLength(500), v.transform(normalizeSummary), v.minLength(1));
+const Summary = v.pipe(v.string(), v.transform(normalizeSummary), v.minLength(1), v.maxLength(500));
 const Queries = v.pipe(v.array(Text(200)), v.maxLength(5));
 
 const ListQuery = v.object({

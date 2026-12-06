@@ -28,9 +28,9 @@ export async function extractMemories(
 
 export const TOPIC_KEY_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+){1,3}$/;
 
-/** Collapses line breaks and whitespace runs into single spaces so summaries stay one line. */
+/** Collapses line breaks and ASCII whitespace runs into single spaces so summaries stay one line. */
 export function normalizeSummary(s: string): string {
-  return s.replace(/[\s\u0085]+/g, " ").trim();
+  return s.replace(/[\r\n\t\v\f \u0085\u2028\u2029]+/g, " ").trim();
 }
 
 /** Enforces the invariants the prompt asks for, so that a sloppy model cannot break the store. */

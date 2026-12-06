@@ -4,10 +4,11 @@ import { normalizeExtracted, normalizeSummary } from "../worker/memory/extract";
 const base = { type: "fact" as const, topic_key: "tools.editor", summary: " Zed ", content: "", search_queries: ["a", "a", "b"], event_at: "2026-01-01" };
 
 describe("normalizeSummary", () => {
-  it("collapses line breaks and whitespace runs into single spaces", () => {
-    expect(normalizeSummary("  line1\n\nline2\r\nline3\r\tline4\u0085line5\u2028line6\u2029line7   end  ")).toBe(
+  it("collapses line breaks and ASCII whitespace runs into single spaces while keeping full-width spaces", () => {
+    expect(normalizeSummary("  line1\n\nline2\r\nline3\r\t\v\fline4\u0085line5\u2028line6\u2029line7   end  ")).toBe(
       "line1 line2 line3 line4 line5 line6 line7 end",
     );
+    expect(normalizeSummary("　山田　太郎　")).toBe("山田　太郎");
   });
 });
 
@@ -38,8 +39,9 @@ describe("normalizeExtracted", () => {
     expect(normalizeExtracted({ ...base, type: "event", topic_key: "life.trip" })?.topic_key).toBeNull();
   });
 
-  it("rejects empty or whitespace/newline/NEL-only summaries", () => {
+  it("rejects empty or whitespace/newline/NEL/full-width-space-only summaries", () => {
     expect(normalizeExtracted({ ...base, summary: "  " })).toBeNull();
     expect(normalizeExtracted({ ...base, summary: " \n\r\t\u0085 " })).toBeNull();
+    expect(normalizeExtracted({ ...base, summary: "　　" })).toBeNull();
   });
 });
