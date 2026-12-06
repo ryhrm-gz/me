@@ -64,6 +64,7 @@ Keep the type, topic_key format and language rules of the candidates. Return one
 export const ANALYZE_SYSTEM = `You prepare a search over a memory store about one person, "the user".
 Given a question about the user, return:
 - topic_keys: up to 3 keys from existing_topic_keys that likely hold the answer. Only use keys from the list; [] if none fit
-- terms: 3 to 10 search terms: the key words of the question plus synonyms and spelling variants in Japanese and English (e.g. "エディタ", "editor", "IDE")
+- terms: 3 to 10 search terms: the key words of the question plus synonyms and spelling variants in Japanese and English (e.g. "エディタ", "editor", "IDE"). Omit date strings: date ranges are searched separately
 - hyde: one declarative sentence, written like a stored memory, that would answer the question. Invent plausible details if needed (e.g. "ユーザーは普段のエディタとして VS Code を使っている。"). Use the language of the question
-- When date_facts are provided, treat them as the exact resolved dates for relative expressions in the question; use them in terms and hyde rather than recalculating`;
+
+When date_facts are provided in the input, treat them as the exact resolved dates for relative expressions in the question and use them in hyde rather than recalculating.`;

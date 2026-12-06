@@ -9,11 +9,12 @@ import { activeTopicKeys, getMemories, toView, type MemoryView } from "./store";
 const RRF_K = 60;
 const ROUTE_LIMIT = 20;
 const MAX_DATE_RANGES = 10;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // §7.2 route weights
 export const WEIGHTS = {
   key: 3.0,
-  dateRange: 2.0,
+  dateRange: { day: 2.0, week: 1.5, month: 0.8, broad: 0.5 },
   memoriesFts: 1.0,
   queryVector: 1.0,
   hydeVector: 1.0,
@@ -41,7 +42,7 @@ export async function recall(env: Env, query: string, opts: { referenceDate?: st
   // Either analysis or embedding may fail without failing recall.
   const resolvedDates = resolveRelativeDates(query, referenceDate);
   const dateFacts = resolvedDates.map(describeDateFact);
-  const dateRanges = mergeDateRanges(resolvedDates);
+  const dateRanges = mergeDateRanges(resolvedDates).slice(-MAX_DATE_RANGES);
 
   const keysPromise = activeTopicKeys(env);
   const [keys, analysis, queryVector] = await Promise.all([
@@ -90,7 +91,7 @@ export async function recall(env: Env, query: string, opts: { referenceDate?: st
   // 3. Reciprocal rank fusion
   const scores = rrf([
     { weight: WEIGHTS.key, ids: byKey },
-    { weight: WEIGHTS.dateRange, ids: byDateRange },
+    { weight: dateRangeWeight(dateRanges), ids: byDateRange },
     { weight: WEIGHTS.memoriesFts, ids: byFts },
     { weight: WEIGHTS.queryVector, ids: byQueryVec },
     { weight: WEIGHTS.hydeVector, ids: byHydeVec },
@@ -138,6 +139,16 @@ export function rrf(lists: { weight: number; ids: string[] }[], k = RRF_K): Map<
   return scores;
 }
 
+/** Narrower ranges are stronger signals; broad ranges (month/year) must not crowd out topical hits. */
+export function dateRangeWeight(ranges: readonly [number, number][]): number {
+  const days = ranges.reduce((sum, [start, end]) => sum + Math.max(0, end - start), 0) / DAY_MS;
+  if (days <= 0) return 0;
+  if (days <= 1) return WEIGHTS.dateRange.day;
+  if (days <= 7) return WEIGHTS.dateRange.week;
+  if (days <= 35) return WEIGHTS.dateRange.month;
+  return WEIGHTS.dateRange.broad;
+}
+
 /** Highest score first; ties go to the most recently updated memory. */
 export function rankRows(rows: Memory[], scores: Map<string, number>): { memory: Memory; score: number }[] {
   return rows
@@ -179,17 +190,24 @@ async function searchByKeys(env: Env, keys: string[]): Promise<string[]> {
   return keys.flatMap((k) => results.filter((r) => r.topic_key === k).map((r) => r.id));
 }
 
-async function searchByDateRanges(env: Env, ranges: [number, number][]): Promise<string[]> {
-  const bounded = ranges.slice(0, MAX_DATE_RANGES);
-  if (bounded.length === 0) return [];
+export function buildDateRangeQuery(ranges: readonly [number, number][]): { sql: string; params: number[] } | null {
+  const bounded = ranges.slice(-MAX_DATE_RANGES);
+  if (bounded.length === 0) return null;
   const clauses = bounded.map((_, i) => `(event_at >= ?${i * 2 + 1} AND event_at < ?${i * 2 + 2})`);
   const limitParam = bounded.length * 2 + 1;
-  const { results } = await env.DB.prepare(
-    `SELECT id FROM memories
+  return {
+    sql: `SELECT id FROM memories
      WHERE status = 'active' AND type = 'event' AND (${clauses.join(" OR ")})
      ORDER BY event_at DESC, updated_at DESC LIMIT ?${limitParam}`,
-  )
-    .bind(...bounded.flat(), ROUTE_LIMIT)
+    params: [...bounded.flat(), ROUTE_LIMIT],
+  };
+}
+
+async function searchByDateRanges(env: Env, ranges: readonly [number, number][]): Promise<string[]> {
+  const q = buildDateRangeQuery(ranges);
+  if (!q) return [];
+  const { results } = await env.DB.prepare(q.sql)
+    .bind(...q.params)
     .all<{ id: string }>();
   return results.map((r) => r.id);
 }
