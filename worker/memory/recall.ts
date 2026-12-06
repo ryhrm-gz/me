@@ -127,27 +127,57 @@ export function rankRows(rows: Memory[], scores: Map<string, number>): { memory:
     .sort((a, b) => b.score - a.score || b.memory.updatedAt - a.memory.updatedAt);
 }
 
+const SHORT_EN_STOPWORDS = new Set([
+  "a", "i", "am", "an", "as", "at", "be", "by", "do", "he", "if", "in",
+  "is", "it", "me", "my", "no", "of", "on", "or", "so", "to", "up", "us", "we",
+]);
+const ALL_CAPS_ACRONYMS = new Set(["IT", "US"]);
+const isShortStopword = (t: string) => SHORT_EN_STOPWORDS.has(t.toLowerCase()) && !ALL_CAPS_ACRONYMS.has(t);
+
 /**
  * Terms for full-text search: the analysis terms, plus words taken from the query itself
- * (runs of kanji, katakana or Latin letters; hiragana runs are mostly particles and are skipped).
+ * (runs of kanji, katakana or Latin letters; hiragana runs and short English stopwords are skipped).
  */
 export function searchTerms(query: string, analysis: Pick<Analysis, "terms"> | null): string[] {
   const fromQuery = query.normalize("NFKC").match(/[\p{Script=Han}々]+|[\p{Script=Katakana}ー]+|[\p{Script=Latin}\p{N}][\p{Script=Latin}\p{N}_.+#-]*/gu) ?? [];
   const words = [...(analysis?.terms ?? []), ...fromQuery]
     .map((t) => t.normalize("NFKC").trim())
-    .filter((t) => t && !/^[\p{Script=Hiragana}ー]+$/u.test(t));
+    .filter((t) => t && !/^[\p{Script=Hiragana}ー]+$/u.test(t) && !isShortStopword(t));
   return [...new Set(words)].slice(0, 20);
 }
 
-/** trigram FTS needs at least 3 characters; shorter terms are matched with LIKE instead. */
+/** trigram FTS needs at least 3 characters; shorter terms are matched directly in SQL. */
 export function splitTerms(terms: string[]): { fts: string | null; short: string[] } {
   const long = terms.filter((t) => [...t].length >= 3);
-  const short = terms.filter((t) => [...t].length < 3);
+  const short = terms.filter((t) => [...t].length < 3 && !isShortStopword(t));
   const fts = long.length ? long.map((t) => `"${t.replace(/"/g, '""')}"`).join(" OR ") : null;
   return { fts, short };
 }
 
 const likePattern = (t: string) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+const globEscape = (t: string) => t.replace(/[*?[]/g, (c) => `[${c}]`);
+
+/**
+ * Matches short (< 3 char) terms. Terms starting or ending with an ASCII letter use case-folded
+ * GLOB with `[^a-z]` boundaries so "go" does not match "good"/"ago" while still matching "Go言語".
+ */
+function shortMatch(column: string, term: string, index: number): { sql: string; bind: string } {
+  const lower = term.toLowerCase();
+  const hasAsciiLeft = /^[a-z]/.test(lower);
+  const hasAsciiRight = /[a-z]$/.test(lower);
+  if (hasAsciiLeft || hasAsciiRight) {
+    const left = hasAsciiLeft ? "[^a-z]" : "";
+    const right = hasAsciiRight ? "[^a-z]" : "";
+    return {
+      sql: `(' ' || lower(${column}) || ' ') GLOB ?${index}`,
+      bind: `*${left}${globEscape(lower)}${right}*`,
+    };
+  }
+  return {
+    sql: `${column} LIKE ?${index} ESCAPE '\\'`,
+    bind: likePattern(term),
+  };
+}
 
 async function searchByKeys(env: Env, keys: string[]): Promise<string[]> {
   if (keys.length === 0) return [];
@@ -186,52 +216,75 @@ async function searchMemoriesText(env: Env, terms: string[]): Promise<string[]> 
   return [...new Set(ids)];
 }
 
+const ACTIVE_MESSAGE_LINKS_CTE = `links AS MATERIALIZED (
+  SELECT m.id AS mem_id, m.updated_at, j.value AS mid
+  FROM memories m, json_each(m.source_message_ids) j
+  WHERE m.status = 'active'
+)`;
+
 /** Matches source messages, then ranks the active memories that cite them. */
 export async function searchMessagesText(env: Env, terms: string[]): Promise<string[]> {
   const { fts, short } = splitTerms(terms);
   const searches: Promise<string[]>[] = [];
   if (fts) {
     searches.push(
-      messageHitsToMemories(
-        env,
-        `SELECT messages.id AS mid, bm25(messages_fts) AS rank
-         FROM messages_fts JOIN messages ON messages.rowid = messages_fts.rowid
-         WHERE messages_fts MATCH ?1 ORDER BY rank LIMIT ${MESSAGE_HIT_LIMIT}`,
-        "hits.rank",
-        [fts],
-      ),
+      env.DB.prepare(
+        `WITH ${ACTIVE_MESSAGE_LINKS_CTE},
+         hits AS (
+           SELECT messages.id AS mid, bm25(messages_fts) AS rank
+           FROM messages_fts JOIN messages ON messages.rowid = messages_fts.rowid
+           WHERE messages_fts MATCH ?1 AND messages.id IN (SELECT mid FROM links)
+           ORDER BY rank LIMIT ${MESSAGE_HIT_LIMIT}
+         )
+         SELECT l.mem_id AS id
+         FROM hits
+         JOIN links l ON l.mid = hits.mid
+         GROUP BY l.mem_id
+         ORDER BY MIN(hits.rank), MAX(l.updated_at) DESC, l.mem_id DESC
+         LIMIT ?2`,
+      )
+        .bind(fts, ROUTE_LIMIT)
+        .all<{ id: string }>()
+        .then(({ results }) => results.map((r) => r.id)),
     );
   }
   if (short.length) {
-    const clauses = short.map((_, i) => `content LIKE ?${i + 1} ESCAPE '\\'`);
-    const matches = clauses.map((c) => `CASE WHEN ${c} THEN 1 ELSE 0 END`).join(" + ");
+    const matchers = short.map((t, i) => shortMatch("msg.content", t, i + 1));
+    const matches = matchers.map((m) => `CASE WHEN ${m.sql} THEN 1 ELSE 0 END`).join(" + ");
     searches.push(
-      messageHitsToMemories(
-        env,
-        `SELECT id AS mid, (${matches}) AS matches, ts
-         FROM messages
-         WHERE ${clauses.join(" OR ")}
-         ORDER BY matches DESC, ts DESC LIMIT ${MESSAGE_HIT_LIMIT}`,
-        "hits.matches DESC, hits.ts DESC",
-        short.map(likePattern),
-      ),
+      env.DB.prepare(
+        `WITH ${ACTIVE_MESSAGE_LINKS_CTE},
+         scored AS MATERIALIZED (
+           SELECT msg.id AS mid, (${matches}) AS matches, msg.ts
+           FROM (SELECT DISTINCT mid FROM links) c
+           JOIN messages msg ON msg.id = c.mid
+         )
+         SELECT l.mem_id AS id
+         FROM scored s
+         JOIN links l ON l.mid = s.mid
+         WHERE s.matches > 0
+         GROUP BY l.mem_id
+         ORDER BY MAX(s.matches) DESC, MAX(s.ts) DESC, MAX(l.updated_at) DESC, l.mem_id DESC
+         LIMIT ?${matchers.length + 1}`,
+      )
+        .bind(...matchers.map((m) => m.bind), ROUTE_LIMIT)
+        .all<{ id: string }>()
+        .then(({ results }) => results.map((r) => r.id)),
     );
   }
   if (searches.length === 0) return [];
-  return [...new Set((await Promise.all(searches)).flat())];
-}
-
-async function messageHitsToMemories(env: Env, hitsCte: string, orderBy: string, binds: unknown[]): Promise<string[]> {
-  const { results } = await env.DB.prepare(
-    `WITH hits AS (${hitsCte})
-     SELECT m.id FROM hits
-     JOIN memories m ON EXISTS (SELECT 1 FROM json_each(m.source_message_ids) j WHERE j.value = hits.mid)
-     WHERE m.status = 'active'
-     ORDER BY ${orderBy}, m.updated_at DESC LIMIT ?${binds.length + 1}`,
-  )
-    .bind(...binds, ROUTE_LIMIT)
-    .all<{ id: string }>();
-  return results.map((r) => r.id);
+  const settled = await Promise.allSettled(searches);
+  const ids: string[] = [];
+  const failures: unknown[] = [];
+  for (const res of settled) {
+    if (res.status === "fulfilled") ids.push(...res.value);
+    else failures.push(res.reason);
+  }
+  if (failures.length === searches.length) throw failures[0];
+  for (const err of failures) {
+    console.warn(`recall route messages_fts partial failure (${err instanceof Error ? err.name : "unknown"})`);
+  }
+  return [...new Set(ids)].slice(0, ROUTE_LIMIT);
 }
 
 async function searchVector(env: Env, vector: number[]): Promise<string[]> {
