@@ -16,4 +16,12 @@ describe("normalizeExtracted", () => {
   it("rejects empty summaries", () => {
     expect(normalizeExtracted({ ...base, summary: "  " })).toBeNull();
   });
+
+  it("trims valid event_at (including ISO seconds/timezone) and drops invalid dates", () => {
+    expect(normalizeExtracted({ ...base, type: "event", topic_key: null, event_at: " 2026-12-05T09:30:00+09:00 " })?.event_at).toBe(
+      "2026-12-05T09:30:00+09:00",
+    );
+    expect(normalizeExtracted({ ...base, type: "event", topic_key: null, event_at: "2026-02-31" })?.event_at).toBeNull();
+    expect(normalizeExtracted({ ...base, type: "event", topic_key: null, event_at: "not-a-date" })?.event_at).toBeNull();
+  });
 });

@@ -20,6 +20,18 @@ async function listTools(props: unknown, scope: string[]): Promise<{ status: num
   return { status: res.status, tools: json.result.tools.map((t: { name: string }) => t.name).sort() };
 }
 
+async function callTool(name: string, args: Record<string, unknown>) {
+  const request = new Request("https://me.example/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+  const res = await mcpApiHandler.fetch(request, env, ctx({ githubUserId: "12345" }, ["memory:read"]));
+  const text = await res.text();
+  const json = JSON.parse(text.startsWith("{") ? text : text.split("\n").find((l) => l.startsWith("data:"))!.slice(5));
+  return { status: res.status, result: json.result as { isError?: boolean; content: { type: string; text: string }[] } };
+}
+
 describe("mcpApiHandler", () => {
   it("rejects tokens whose GitHub ID is missing or not allowed", async () => {
     expect((await listTools({ githubLogin: "someone" }, ["memory:read"])).status).toBe(401);
@@ -40,5 +52,12 @@ describe("mcpApiHandler", () => {
       "remember",
       "whoami",
     ]);
+  });
+
+  it("returns an error when recall receives a non-existent reference_date", async () => {
+    const res = await callTool("recall", { query: "昨日何した？", reference_date: "2026-02-31" });
+    expect(res.status).toBe(200);
+    expect(res.result.isError).toBe(true);
+    expect(res.result.content[0]?.text).toContain("invalid reference_date");
   });
 });
