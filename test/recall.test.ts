@@ -168,6 +168,16 @@ describe("searchMessagesText", () => {
     expect(await searchMessagesText(db.env, ["エディタ"])).toEqual(["mem-old"]);
   });
 
+  it("returns only the active memory when deleted and active memories cite the same message", async () => {
+    const db = createMessagesTestDb();
+    db.addMessage("msg-reused", "去年トヨタの車を買ったしエディタも変えた", 100);
+    db.addMemory("mem-deleted", { status: "deleted", sourceMessageIds: ["msg-reused"], updatedAt: 100 });
+    db.addMemory("mem-active", { status: "active", sourceMessageIds: ["msg-reused"], updatedAt: 200 });
+
+    expect(await searchMessagesText(db.env, ["エディタ"])).toEqual(["mem-active"]);
+    expect(await searchMessagesText(db.env, ["車"])).toEqual(["mem-active"]);
+  });
+
   it("enforces ASCII word boundaries and stopword filtering on short English terms", async () => {
     const db = createMessagesTestDb();
     db.addMessage("m-noise-1", "Good morning, this is my mostly casual note", 100);

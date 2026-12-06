@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { tokyoToday } from "../worker/memory/dates";
 import type { ExtractedMemory } from "../worker/memory/extract";
 import { remember } from "../worker/memory/remember";
-import { ADMIN_SOURCE, getMemory, storeExtracted } from "../worker/memory/store";
+import { ADMIN_SOURCE, forgetMemory, getMemory, storeExtracted } from "../worker/memory/store";
 import { createTestD1 } from "./helpers/d1";
 
 function createHarness(opts: {
-  extractMemories?: ExtractedMemory[];
+  extractMemories?: ExtractedMemory[] | ((payload: Record<string, unknown>) => ExtractedMemory[]);
   verifyResults?: Array<{ index: number; verdict: "pass" | "fix" | "drop"; reason: string; fixed: ExtractedMemory | null }>;
   upsert?: (vectors: unknown[]) => Promise<unknown>;
   deleteByIds?: (ids: string[]) => Promise<unknown>;
@@ -38,7 +38,8 @@ function createHarness(opts: {
       };
     }
     llmCalls.push({ stage: "extract", payload });
-    return { response: { memories: opts.extractMemories ?? [] } };
+    const memories = typeof opts.extractMemories === "function" ? opts.extractMemories(payload) : (opts.extractMemories ?? []);
+    return { response: { memories } };
   });
 
   const upsert = vi.fn(opts.upsert ?? (async () => ({})));
@@ -263,5 +264,139 @@ describe("remember", () => {
     expect(res.saved).toHaveLength(1);
     await expect(h.drain()).resolves.toBeDefined();
     expect(errSpy).toHaveBeenCalledWith("indexing after remember failed", "TypeError");
+  });
+
+  it("allows re-remembering the exact same text after its active memory is deleted, then deduplicates again", async () => {
+    const h = createHarness({
+      extractMemories: [
+        { type: "fact", topic_key: "tools.editor", summary: "Zed", content: "Zed を使っている", search_queries: ["エディタ"], event_at: null },
+      ],
+    });
+
+    const first = await remember(h.env, h.ctx, "Zed を使っている", "claude");
+    expect(first.saved).toHaveLength(1);
+    const m1 = first.saved[0]!;
+    expect(m1.status).toBe("active");
+    await h.drain();
+    expect(h.upsert).toHaveBeenCalledTimes(1);
+
+    expect(await forgetMemory(h.env, m1.id)).toBe(true);
+
+    const second = await remember(h.env, h.ctx, "  Zed を使っている\n", "claude");
+    expect(second.already_remembered).toBeUndefined();
+    expect(second.saved).toHaveLength(1);
+    const m2 = second.saved[0]!;
+    expect(m2.id).not.toBe(m1.id);
+    expect(m2.status).toBe("active");
+    expect(h.llmCalls.filter((c) => c.stage === "extract")).toHaveLength(2);
+    expect(h.llmCalls.filter((c) => c.stage === "verify")).toHaveLength(2);
+
+    await h.drain();
+    expect(h.upsert).toHaveBeenCalledTimes(2);
+    expect((h.upsert.mock.calls[1]?.[0] as Array<{ id: string }>).map((v) => v.id)).toEqual([m2.id]);
+    expect((await getMemory(h.env, m2.id))?.embeddingModel).toBeTruthy();
+
+    // Still deduplicated while m2 is active
+    const callsBeforeThird = h.aiRun.mock.calls.length;
+    const third = await remember(h.env, h.ctx, "Zed を使っている", "claude");
+    expect(third).toEqual({ saved: [], changes: [], already_remembered: true });
+    expect(h.aiRun.mock.calls.length).toBe(callsBeforeThird);
+  });
+
+  it("deduplicates while a pending instruction exists, then allows re-remembering after deletion", async () => {
+    const h = createHarness({
+      extractMemories: [
+        { type: "instruction", topic_key: "pref.lang", summary: "日本語", content: "日本語で話す", search_queries: [], event_at: null },
+      ],
+    });
+
+    const first = await remember(h.env, h.ctx, "日本語で話して", "claude");
+    expect(first.saved).toHaveLength(1);
+    const p1 = first.saved[0]!;
+    expect(p1.status).toBe("pending");
+    const callsAfterFirst = h.aiRun.mock.calls.length;
+
+    const dupWhilePending = await remember(h.env, h.ctx, "日本語で話して", "claude");
+    expect(dupWhilePending).toEqual({ saved: [], changes: [], already_remembered: true });
+    expect(h.aiRun.mock.calls.length).toBe(callsAfterFirst);
+
+    expect(await forgetMemory(h.env, p1.id)).toBe(true);
+
+    const afterDelete = await remember(h.env, h.ctx, "日本語で話して", "claude");
+    expect(afterDelete.already_remembered).toBeUndefined();
+    expect(afterDelete.saved).toHaveLength(1);
+    const p2 = afterDelete.saved[0]!;
+    expect(p2.id).not.toBe(p1.id);
+    expect(p2.status).toBe("pending");
+  });
+
+  it("allows re-remembering original text once its memory has been superseded", async () => {
+    const h = createHarness({
+      extractMemories: (payload) => {
+        const text = String(payload.text);
+        const editor = text.includes("VS Code") ? "VS Code" : "Zed";
+        return [
+          {
+            type: "fact",
+            topic_key: "tools.editor",
+            summary: editor,
+            content: `${editor} を使っている`,
+            search_queries: ["エディタ"],
+            event_at: null,
+          },
+        ];
+      },
+    });
+
+    const first = await remember(h.env, h.ctx, "VS Code を使っている", "claude");
+    const m1 = first.saved[0]!;
+    await h.drain();
+
+    const second = await remember(h.env, h.ctx, "Zed を使っている", "claude");
+    const m2 = second.saved[0]!;
+    expect(second.changes).toEqual(["tools.editor: VS Code → Zed"]);
+    await h.drain();
+    expect((await getMemory(h.env, m1.id))?.status).toBe("superseded");
+
+    const third = await remember(h.env, h.ctx, "VS Code を使っている", "claude");
+    expect(third.already_remembered).toBeUndefined();
+    expect(third.saved).toHaveLength(1);
+    const m3 = third.saved[0]!;
+    expect(m3.id).not.toBe(m1.id);
+    expect(m3.status).toBe("active");
+    expect(third.changes).toEqual(["tools.editor: Zed → VS Code"]);
+
+    await h.drain();
+    expect((await getMemory(h.env, m2.id))?.status).toBe("superseded");
+    expect((h.upsert.mock.calls.at(-1)?.[0] as Array<{ id: string }>).map((v) => v.id)).toEqual([m3.id]);
+    expect(h.deleteByIds.mock.calls.at(-1)?.[0]).toEqual([m2.id]);
+  });
+
+  it("keeps already_remembered until all memories citing the message are deleted", async () => {
+    const h = createHarness({
+      extractMemories: [
+        { type: "fact", topic_key: "life.city", summary: "東京", content: "東京に住んでいる", search_queries: ["居住地"], event_at: null },
+        { type: "event", topic_key: null, summary: "登壇", content: "カンファレンスに登壇した", search_queries: ["登壇"], event_at: "2026-12-01" },
+      ],
+    });
+
+    const first = await remember(h.env, h.ctx, "東京に住んでいて、12月1日に登壇した", "claude");
+    expect(first.saved).toHaveLength(2);
+    await h.drain();
+    const callsAfterFirst = h.aiRun.mock.calls.length;
+
+    // Delete only one of the two memories -> still already_remembered
+    expect(await forgetMemory(h.env, first.saved[0]!.id)).toBe(true);
+    const afterPartialDelete = await remember(h.env, h.ctx, "東京に住んでいて、12月1日に登壇した", "claude");
+    expect(afterPartialDelete).toEqual({ saved: [], changes: [], already_remembered: true });
+    expect(h.aiRun.mock.calls.length).toBe(callsAfterFirst);
+
+    // Delete the second memory too -> can remember again
+    expect(await forgetMemory(h.env, first.saved[1]!.id)).toBe(true);
+    const afterFullDelete = await remember(h.env, h.ctx, "東京に住んでいて、12月1日に登壇した", "claude");
+    expect(afterFullDelete.already_remembered).toBeUndefined();
+    expect(afterFullDelete.saved).toHaveLength(2);
+    const oldIds = new Set(first.saved.map((m) => m.id));
+    for (const m of afterFullDelete.saved) expect(oldIds.has(m.id)).toBe(false);
   });
 });

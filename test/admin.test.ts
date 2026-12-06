@@ -364,6 +364,53 @@ describe("adminApi POST /remember", () => {
       expect((await h.json("/remember", "POST", bad)).status).toBe(400);
     }
   });
+
+  it("allows re-remembering the same text after deleting the memory via DELETE /memories/:id", async () => {
+    const h = createHarness({
+      aiRun: async (_model, input) => {
+        if (typeof input === "object" && input !== null && "text" in input) {
+          return { data: [[0.1, 0.2]] };
+        }
+        const { messages } = input as { messages: { role: string; content: string }[] };
+        const payload = JSON.parse(messages[1]!.content);
+        if ("candidates" in payload) {
+          return { response: { results: [{ index: 0, verdict: "pass", reason: "ok", fixed: null }] } };
+        }
+        return {
+          response: {
+            memories: [sampleExtracted({ type: "fact", topic_key: "tools.editor", summary: "Zed", content: "Zed を使っている" })],
+          },
+        };
+      },
+    });
+
+    const res1 = await h.json("/remember", "POST", { content: "エディタは Zed を使っている" });
+    expect(res1.status).toBe(200);
+    const body1 = (await res1.json()) as { saved: MemoryView[]; already_remembered?: boolean };
+    expect(body1.saved).toHaveLength(1);
+    const m1 = body1.saved[0]!;
+    expect(m1.status).toBe("active");
+    await h.drain();
+    expect(h.upsert).toHaveBeenCalledTimes(1);
+
+    const delRes = await h.req(`/memories/${m1.id}`, { method: "DELETE" });
+    expect(delRes.status).toBe(200);
+    expect(await delRes.json()).toEqual({ ok: true });
+    await h.drain();
+    expect(h.deleteByIds).toHaveBeenCalledWith([m1.id]);
+
+    const res2 = await h.json("/remember", "POST", { content: "エディタは Zed を使っている" });
+    expect(res2.status).toBe(200);
+    const body2 = (await res2.json()) as { saved: MemoryView[]; already_remembered?: boolean };
+    expect(body2.already_remembered).toBeUndefined();
+    expect(body2.saved).toHaveLength(1);
+    const m2 = body2.saved[0]!;
+    expect(m2.id).not.toBe(m1.id);
+    expect(m2.status).toBe("active");
+    await h.drain();
+    expect(h.upsert).toHaveBeenCalledTimes(2);
+    expect((h.upsert.mock.calls[1]?.[0] as Array<{ id: string }>).map((v) => v.id)).toEqual([m2.id]);
+  });
 });
 
 describe("adminApi PATCH /memories/:id", () => {

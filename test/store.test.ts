@@ -125,6 +125,138 @@ describe("messageId & saveMessage", () => {
     expect(otherSession.id).not.toBe(first.id);
     expect(otherSession.processed).toBe(false);
   });
+
+  it("treats pending citing memories as processed, and clears processed when deleted", async () => {
+    const env = envWithDb();
+
+    // Active citing memory -> processed: true, then deleted -> processed: false, then re-saved -> processed: true
+    const msgActive = await saveMessage(env, "remember:c1", "Zed を使っている");
+    const activeMem = (await storeExtracted(env, [mem()], { source: "c1", sourceMessageIds: [msgActive.id] })).saved[0]!;
+    expect(await saveMessage(env, "remember:c1", "Zed を使っている")).toEqual({ id: msgActive.id, processed: true });
+
+    expect(await forgetMemory(env, activeMem.id)).toBe(true);
+    expect(await saveMessage(env, "remember:c1", "Zed を使っている")).toEqual({ id: msgActive.id, processed: false });
+
+    await storeExtracted(env, [mem()], { source: "c1", sourceMessageIds: [msgActive.id] });
+    expect(await saveMessage(env, "remember:c1", "Zed を使っている")).toEqual({ id: msgActive.id, processed: true });
+
+    // Pending citing memory -> processed: true, then rejected/deleted -> processed: false
+    const msgPending = await saveMessage(env, "remember:c1", "箇条書きで答えて");
+    const pendingInstr = (
+      await storeExtracted(
+        env,
+        [mem({ type: "instruction", topic_key: "pref.format", summary: "箇条書き", content: "箇条書き" })],
+        { source: "c1", sourceMessageIds: [msgPending.id] },
+      )
+    ).saved[0]!;
+    expect(pendingInstr.status).toBe("pending");
+    expect(await saveMessage(env, "remember:c1", "箇条書きで答えて")).toEqual({ id: msgPending.id, processed: true });
+
+    expect(await forgetMemory(env, pendingInstr.id)).toBe(true);
+    expect(await saveMessage(env, "remember:c1", "箇条書きで答えて")).toEqual({ id: msgPending.id, processed: false });
+  });
+
+  it("marks a message unprocessed once its citing memory is superseded", async () => {
+    const env = envWithDb();
+    const msg1 = await saveMessage(env, "remember:c1", "VS Code を使っている");
+    const m1 = (
+      await storeExtracted(env, [mem({ topic_key: "tools.editor", summary: "VS Code", content: "VS Code" })], {
+        source: "c1",
+        sourceMessageIds: [msg1.id],
+      })
+    ).saved[0]!;
+    expect(await saveMessage(env, "remember:c1", "VS Code を使っている")).toEqual({ id: msg1.id, processed: true });
+
+    const msg2 = await saveMessage(env, "remember:c1", "Zed を使っている");
+    const update = await storeExtracted(env, [mem({ topic_key: "tools.editor", summary: "Zed", content: "Zed" })], {
+      source: "c1",
+      sourceMessageIds: [msg2.id],
+    });
+    expect(update.supersededIds).toEqual([m1.id]);
+
+    expect(await saveMessage(env, "remember:c1", "VS Code を使っている")).toEqual({ id: msg1.id, processed: false });
+    expect(await saveMessage(env, "remember:c1", "Zed を使っている")).toEqual({ id: msg2.id, processed: true });
+  });
+
+  it("keeps processed: true while at least one citing memory remains active or pending", async () => {
+    const env = envWithDb();
+    const msg = await saveMessage(env, "remember:c1", "Zed を使い始め、簡潔に答えてほしい");
+    const stored = await storeExtracted(
+      env,
+      [
+        mem({ topic_key: "tools.editor", summary: "Zed", content: "Zed を使い始めた" }),
+        mem({ type: "instruction", topic_key: "pref.tone", summary: "簡潔に", content: "簡潔に" }),
+      ],
+      { source: "c1", sourceMessageIds: [msg.id] },
+    );
+    const activeFact = stored.saved.find((m) => m.type === "fact")!;
+    const pendingInstr = stored.saved.find((m) => m.type === "instruction")!;
+    expect(activeFact.status).toBe("active");
+    expect(pendingInstr.status).toBe("pending");
+
+    // Intentional message-level deduplication: superseding activeFact still leaves pendingInstr citing msg,
+    // so processed stays true to avoid duplicating live/unkeyed memories
+    const newerMsg = await saveMessage(env, "remember:c1", "Neovim を使うことにした");
+    await storeExtracted(env, [mem({ topic_key: "tools.editor", summary: "Neovim", content: "Neovim" })], {
+      source: "c1",
+      sourceMessageIds: [newerMsg.id],
+    });
+    expect((await getMemory(env, activeFact.id))?.status).toBe("superseded");
+    expect(await saveMessage(env, "remember:c1", "Zed を使い始め、簡潔に答えてほしい")).toEqual({ id: msg.id, processed: true });
+
+    // Deleting pendingInstr leaves no active/pending citing memory -> processed: false
+    expect(await forgetMemory(env, pendingInstr.id)).toBe(true);
+    expect(await saveMessage(env, "remember:c1", "Zed を使い始め、簡潔に答えてほしい")).toEqual({ id: msg.id, processed: false });
+
+    // Also check two memories where deleting one leaves the other active -> true until both deleted
+    const msg2 = await saveMessage(env, "remember:c1", "東京で登壇した");
+    const pair = await storeExtracted(
+      env,
+      [
+        mem({ type: "fact", topic_key: "life.city", summary: "東京", content: "東京在住" }),
+        mem({ type: "event", topic_key: null, summary: "登壇", content: "登壇した" }),
+      ],
+      { source: "c1", sourceMessageIds: [msg2.id] },
+    );
+    expect(await forgetMemory(env, pair.saved[0]!.id)).toBe(true);
+    expect(await saveMessage(env, "remember:c1", "東京で登壇した")).toEqual({ id: msg2.id, processed: true });
+
+    expect(await forgetMemory(env, pair.saved[1]!.id)).toBe(true);
+    expect(await saveMessage(env, "remember:c1", "東京で登壇した")).toEqual({ id: msg2.id, processed: false });
+  });
+
+  it("keeps approved instruction message processed and marks superseded instruction message unprocessed", async () => {
+    const env = envWithDb();
+    const msg1 = await saveMessage(env, "remember:c1", "敬語で答えて");
+    const first = (
+      await storeExtracted(
+        env,
+        [mem({ type: "instruction", topic_key: "pref.tone", summary: "敬語", content: "敬語で答える" })],
+        { source: ADMIN_SOURCE, sourceMessageIds: [msg1.id] },
+      )
+    ).saved[0]!;
+    expect(first.status).toBe("active");
+
+    const msg2 = await saveMessage(env, "remember:c1", "カジュアルに答えて");
+    const pending = (
+      await storeExtracted(
+        env,
+        [mem({ type: "instruction", topic_key: "pref.tone", summary: "カジュアル", content: "カジュアルに答える" })],
+        { source: "c1", sourceMessageIds: [msg2.id] },
+      )
+    ).saved[0]!;
+    expect(pending.status).toBe("pending");
+
+    expect(await saveMessage(env, "remember:c1", "敬語で答えて")).toEqual({ id: msg1.id, processed: true });
+    expect(await saveMessage(env, "remember:c1", "カジュアルに答えて")).toEqual({ id: msg2.id, processed: true });
+
+    const approved = await approveMemory(env, pending.id);
+    expect(approved?.memory.status).toBe("active");
+    expect(approved?.supersededIds).toEqual([first.id]);
+
+    expect(await saveMessage(env, "remember:c1", "カジュアルに答えて")).toEqual({ id: msg2.id, processed: true });
+    expect(await saveMessage(env, "remember:c1", "敬語で答えて")).toEqual({ id: msg1.id, processed: false });
+  });
 });
 
 describe("activeTopicKeys", () => {
