@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { normalizeExtracted, normalizeSummary } from "../worker/memory/extract";
+import { describe, expect, it, vi } from "vitest";
+import { extractMemories, normalizeExtracted, normalizeSummary } from "../worker/memory/extract";
+import { EXTRACT_SYSTEM } from "../worker/memory/prompts";
 
 const base = { type: "fact" as const, topic_key: "tools.editor", summary: " Zed ", content: "", search_queries: ["a", "a", "b"], event_at: "2026-01-01" };
 
@@ -51,5 +52,35 @@ describe("normalizeExtracted", () => {
     );
     expect(normalizeExtracted({ ...base, type: "event", topic_key: null, event_at: "2026-02-31" })?.event_at).toBeNull();
     expect(normalizeExtracted({ ...base, type: "event", topic_key: null, event_at: "not-a-date" })?.event_at).toBeNull();
+  });
+});
+
+describe("extractMemories", () => {
+  it("calls llmJson with EXTRACT_SYSTEM, today, existing_topic_keys, and text, returning memories", async () => {
+    const sample = {
+      type: "fact" as const,
+      topic_key: "tools.editor",
+      summary: "Zed",
+      content: "Zed を使っている",
+      search_queries: ["エディタは？"],
+      event_at: null,
+    };
+    const run = vi.fn<(_model: string, _params: { messages: { role: string; content: string }[] }) => Promise<unknown>>(
+      async () => ({ response: { memories: [sample] } }),
+    );
+    const env = { AI: { run }, AI_GATEWAY_ID: "gw-test" } as unknown as Env;
+
+    const out = await extractMemories(env, "Zed を使っている", "2026-12-06", ["work.role", "tools.os"]);
+    expect(out).toEqual([sample]);
+    expect(run).toHaveBeenCalledTimes(1);
+
+    const [model, params] = run.mock.calls[0]!;
+    expect(model).toBe("google/gemini-4-hydrogen");
+    expect(params.messages[0]).toEqual({ role: "system", content: EXTRACT_SYSTEM });
+    expect(JSON.parse(params.messages[1]!.content)).toEqual({
+      today: "2026-12-06",
+      existing_topic_keys: ["work.role", "tools.os"],
+      text: "Zed を使っている",
+    });
   });
 });

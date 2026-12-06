@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Memory } from "../worker/db/schema";
-import { formatProfile } from "../worker/memory/context";
+import { buildProfile, formatProfile } from "../worker/memory/context";
+import { ADMIN_SOURCE, forgetMemory, storeExtracted } from "../worker/memory/store";
+import { createTestD1 } from "./helpers/d1";
 
 let seq = 0;
 const mem = (p: Partial<Memory>): Memory => ({
@@ -158,5 +160,60 @@ describe("formatProfile", () => {
     expect(lines).toContain("- a");
     expect(lines).toContain("- b");
     expect(lines).toContain("- c");
+  });
+});
+
+describe("buildProfile", () => {
+  it("renders only active instructions and facts from D1 while excluding pending, superseded, deleted, events, and tasks", async () => {
+    const env = { DB: createTestD1() } as Env;
+    const item = (over: {
+      type: Memory["type"];
+      topic_key: string | null;
+      summary: string;
+    }) => ({
+      ...over,
+      content: over.summary,
+      search_queries: [],
+      event_at: null,
+    });
+
+    await storeExtracted(
+      env,
+      [
+        item({ type: "instruction", topic_key: "pref.lang", summary: "日本語で答える" }),
+        item({ type: "fact", topic_key: "work.role", summary: "Old Role" }),
+        item({ type: "fact", topic_key: "tools.editor", summary: "Zed" }),
+        item({ type: "fact", topic_key: "hobby.deleted", summary: "Deleted Fact" }),
+        item({ type: "event", topic_key: null, summary: "Yesterday Event" }),
+        item({ type: "task", topic_key: null, summary: "Open Task" }),
+      ],
+      { source: ADMIN_SOURCE, sourceMessageIds: [] },
+    );
+
+    // Supersede work.role
+    await storeExtracted(env, [item({ type: "fact", topic_key: "work.role", summary: "Staff Engineer" })], {
+      source: ADMIN_SOURCE,
+      sourceMessageIds: [],
+    });
+
+    // Delete hobby.deleted
+    const rows = await env.DB.prepare("SELECT id FROM memories WHERE topic_key = ?").bind("hobby.deleted").first<{ id: string }>();
+    await forgetMemory(env, rows!.id);
+
+    // Pending MCP instruction
+    await storeExtracted(env, [item({ type: "instruction", topic_key: "pref.pending", summary: "Pending Instr" })], {
+      source: "mcp-client",
+      sourceMessageIds: ["m1"],
+    });
+
+    const profile = await buildProfile(env);
+    expect(profile).toContain("日本語で答える");
+    expect(profile).toContain("Staff Engineer");
+    expect(profile).toContain("Zed");
+    expect(profile).not.toContain("Old Role");
+    expect(profile).not.toContain("Deleted Fact");
+    expect(profile).not.toContain("Yesterday Event");
+    expect(profile).not.toContain("Open Task");
+    expect(profile).not.toContain("Pending Instr");
   });
 });
