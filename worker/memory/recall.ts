@@ -8,6 +8,7 @@ import { activeTopicKeys, getMemories, toView, type MemoryView } from "./store";
 
 const RRF_K = 60;
 const ROUTE_LIMIT = 20;
+const MESSAGE_HIT_LIMIT = 10;
 
 // §7.2 route weights
 export const WEIGHTS = {
@@ -186,23 +187,51 @@ async function searchMemoriesText(env: Env, terms: string[]): Promise<string[]> 
 }
 
 /** Matches source messages, then ranks the active memories that cite them. */
-async function searchMessagesText(env: Env, terms: string[]): Promise<string[]> {
-  const { fts } = splitTerms(terms);
-  if (!fts) return [];
+export async function searchMessagesText(env: Env, terms: string[]): Promise<string[]> {
+  const { fts, short } = splitTerms(terms);
+  const searches: Promise<string[]>[] = [];
+  if (fts) {
+    searches.push(
+      messageHitsToMemories(
+        env,
+        `SELECT messages.id AS mid, bm25(messages_fts) AS rank
+         FROM messages_fts JOIN messages ON messages.rowid = messages_fts.rowid
+         WHERE messages_fts MATCH ?1 ORDER BY rank LIMIT ${MESSAGE_HIT_LIMIT}`,
+        "hits.rank",
+        [fts],
+      ),
+    );
+  }
+  if (short.length) {
+    const clauses = short.map((_, i) => `content LIKE ?${i + 1} ESCAPE '\\'`);
+    const matches = clauses.map((c) => `CASE WHEN ${c} THEN 1 ELSE 0 END`).join(" + ");
+    searches.push(
+      messageHitsToMemories(
+        env,
+        `SELECT id AS mid, (${matches}) AS matches, ts
+         FROM messages
+         WHERE ${clauses.join(" OR ")}
+         ORDER BY matches DESC, ts DESC LIMIT ${MESSAGE_HIT_LIMIT}`,
+        "hits.matches DESC, hits.ts DESC",
+        short.map(likePattern),
+      ),
+    );
+  }
+  if (searches.length === 0) return [];
+  return [...new Set((await Promise.all(searches)).flat())];
+}
+
+async function messageHitsToMemories(env: Env, hitsCte: string, orderBy: string, binds: unknown[]): Promise<string[]> {
   const { results } = await env.DB.prepare(
-    `WITH hits AS (
-       SELECT messages.id AS mid, bm25(messages_fts) AS rank
-       FROM messages_fts JOIN messages ON messages.rowid = messages_fts.rowid
-       WHERE messages_fts MATCH ?1 ORDER BY rank LIMIT 10
-     )
+    `WITH hits AS (${hitsCte})
      SELECT m.id FROM hits
      JOIN memories m ON EXISTS (SELECT 1 FROM json_each(m.source_message_ids) j WHERE j.value = hits.mid)
      WHERE m.status = 'active'
-     ORDER BY hits.rank, m.updated_at DESC LIMIT ?2`,
+     ORDER BY ${orderBy}, m.updated_at DESC LIMIT ?${binds.length + 1}`,
   )
-    .bind(fts, ROUTE_LIMIT)
+    .bind(...binds, ROUTE_LIMIT)
     .all<{ id: string }>();
-  return [...new Set(results.map((r) => r.id))];
+  return results.map((r) => r.id);
 }
 
 async function searchVector(env: Env, vector: number[]): Promise<string[]> {
