@@ -9,6 +9,7 @@ import type { ExtractedMemory } from "./extract";
 export const db = (env: Env): DrizzleD1Database => drizzle(env.DB);
 
 const KEYED_TYPES: MemoryType[] = ["fact", "instruction"];
+const LIVE_STATUSES: MemoryStatus[] = ["active", "pending"];
 export const ADMIN_SOURCE = "admin";
 
 /** What an MCP client or the admin UI sees. Times are Tokyo dates for readability. */
@@ -52,7 +53,12 @@ export async function messageId(sessionId: string, role: string, content: string
   return sha256Hex(`${sessionId}|${role}|${content}`, 16);
 }
 
-/** Stores the original text (INSERT OR IGNORE). `processed` is true when memories already cite it. */
+/**
+ * Stores the original text (INSERT OR IGNORE). `processed` is true when at least one active or
+ * pending memory still cites it. Deduplication is message-level by design: if a single message
+ * produced multiple memories and one remains active/pending, repeating that exact text is still
+ * treated as processed so unkeyed memories (such as events) are not duplicated.
+ */
 export async function saveMessage(env: Env, sessionId: string, content: string): Promise<{ id: string; processed: boolean }> {
   const id = await messageId(sessionId, "user", content);
   const result = await db(env)
@@ -64,7 +70,7 @@ export async function saveMessage(env: Env, sessionId: string, content: string):
   const cited = await db(env)
     .select({ id: memories.id })
     .from(memories)
-    .where(like(memories.sourceMessageIds, `%"${id}"%`))
+    .where(and(inArray(memories.status, LIVE_STATUSES), like(memories.sourceMessageIds, `%"${id}"%`)))
     .limit(1);
   return { id, processed: cited.length > 0 };
 }
