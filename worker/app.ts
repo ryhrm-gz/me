@@ -60,7 +60,8 @@ app.onError((err, c) => {
     return err.redirectTo ? c.redirect(err.redirectTo) : c.text(err.description || "Invalid authorization request", 400);
   }
   if (err instanceof HTTPException) return err.getResponse();
-  console.error(err);
+  // Log only the route and error name so unexpected errors cannot leak personal data to Worker logs
+  console.error("unhandled error", c.req.method, c.req.path, err instanceof Error ? err.name : "unknown");
   return c.text("Internal Server Error", 500);
 });
 
