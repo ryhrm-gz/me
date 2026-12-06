@@ -211,3 +211,26 @@ export function resolveRelativeDates(text: string, referenceDate: string): DateF
 export function describeDateFact(f: DateFact): string {
   return f.start === f.end ? `${f.expression} = ${f.start}` : `${f.expression} = ${f.start}〜${f.end}`;
 }
+
+/** Converts an inclusive Tokyo date range ("YYYY-MM-DD".."YYYY-MM-DD") to half-open UTC epoch ms [start, endExclusive). */
+export function tokyoDateRangeMs(fact: Pick<DateFact, "start" | "end">): [number, number] | null {
+  const start = parseTokyoDateTime(fact.start);
+  const end = parseTokyoDateTime(fact.end);
+  if (start === null || end === null || end < start) return null;
+  return [start, end + DAY_MS];
+}
+
+/** Converts resolved date facts to sorted, non-overlapping half-open UTC epoch ms ranges [start, endExclusive). */
+export function mergeDateRanges(facts: readonly DateFact[]): [number, number][] {
+  const ranges = facts
+    .map(tokyoDateRangeMs)
+    .filter((r): r is [number, number] => r !== null)
+    .sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [];
+  for (const [start, end] of ranges) {
+    const prev = merged[merged.length - 1];
+    if (prev && start <= prev[1]) prev[1] = Math.max(prev[1], end);
+    else merged.push([start, end]);
+  }
+  return merged;
+}

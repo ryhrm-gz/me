@@ -131,6 +131,7 @@ CREATE TABLE memories (
 CREATE UNIQUE INDEX memories_active_key ON memories(topic_key)
   WHERE status = 'active' AND type IN ('fact', 'instruction');
 CREATE INDEX memories_status_type ON memories(status, type);
+CREATE INDEX memories_status_type_event_at ON memories(status, type, event_at);
 
 CREATE VIRTUAL TABLE memories_fts USING fts5(
   summary, content, search_queries,
@@ -169,24 +170,25 @@ CREATE VIRTUAL TABLE messages_fts USING fts5(
 
 ### 7.2 `recall(query, reference_date?)`
 
-1. 次の 2 つを並列に行う
-   - **クエリ解析**（analyze）: キー候補、検索語と同義語、HyDE 文（答えらしい平叙文）を出す
+1. **日付計算**（`dates.ts`）: クエリに含まれる相対的な日付表現をコードで解釈し、「先週 = 2026-11-23〜2026-11-29」のような日付の事実（`date_facts`）と Tokyo の日付境界に合わせた UTC epoch ms の半開区間（`[start, endExclusive)`）に解決する
+2. 次の 2 つを並列に行う
+   - **クエリ解析**（analyze）: 解決した `date_facts` があれば併せて渡し、キー候補、検索語と同義語、HyDE 文（答えらしい平叙文）を出す
    - **クエリの埋め込み**
-2. 次の経路を並列に検索する（active のみ）
+3. 次の経路を並列に検索する（active のみ）
 
 | 経路 | 重み |
 |---|---|
 | トピックキーの完全一致 | 3.0 |
+| 解決した日付範囲に一致する event | 0.5〜2.0（範囲の日数に応じて調整: 1日 2.0 / 〜7日 1.5 / 〜35日 0.8 / それ以上 0.5） |
 | `memories_fts` の全文検索 | 1.0 |
 | クエリのベクトル検索 | 1.0 |
 | HyDE 文のベクトル検索 | 1.0 |
 | `messages_fts` の全文検索 | 0.3 |
 
-3. RRF（k = 60）で統合する。同点なら新しいものを優先する
-4. **日付計算**（`dates.ts`）: クエリに含まれる相対的な日付表現をコードで解釈し、「先週 = 2026-11-23〜2026-11-29」のような事実として結果に添える
+4. RRF（k = 60）で統合する。同点なら新しいものを優先する
 5. 結果を返す: 上位の候補（`id`、`type`、`topic_key`、`summary`、`content`、日付、`score`）と、日付の事実
 
-クエリ解析が失敗した場合は、キー一致と HyDE を省き、全文検索とクエリのベクトル検索だけで返す。
+クエリ解析が失敗した場合は、キー一致と HyDE を省き、日付範囲検索・全文検索・クエリのベクトル検索で返す。
 
 ### 7.3 `get_context`
 

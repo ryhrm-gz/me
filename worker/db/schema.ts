@@ -39,6 +39,7 @@ export const memories = sqliteTable(
       .on(t.topicKey)
       .where(sql`status = 'active' AND type IN ('fact', 'instruction')`),
     index("memories_status_type").on(t.status, t.type),
+    index("memories_status_type_event_at").on(t.status, t.type, t.eventAt),
   ],
 );
 
