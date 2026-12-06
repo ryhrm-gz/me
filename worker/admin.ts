@@ -32,6 +32,8 @@ async function body<S extends v.GenericSchema>(c: Context<AppEnv>, schema: S): P
 }
 
 const TopicKey = v.nullable(v.pipe(v.string(), v.trim(), v.toLowerCase(), v.regex(TOPIC_KEY_RE, "topic_key must look like category.subject")));
+// Enforces the strict admin UI format (YYYY-MM-DD or YYYY-MM-DD HH:mm) while delegating
+// calendar/time existence checks to parseTokyoDateTime (which also accepts seconds/offsets from LLM extraction).
 const EventAt = v.nullable(
   v.pipe(
     v.string(),

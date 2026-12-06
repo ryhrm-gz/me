@@ -24,32 +24,59 @@ export function formatTokyo(ms: number): string {
   return time === "00:00" ? iso.slice(0, 10) : `${iso.slice(0, 10)} ${time}`;
 }
 
-/** Parses "YYYY-MM-DD" or "YYYY-MM-DDTHH:mm" in Asia/Tokyo into epoch ms, or null. */
+/**
+ * Parses "YYYY-MM-DD" or ISO-like datetime strings (optional seconds, fractional seconds, and Z/±HH:MM offset;
+ * defaults to Asia/Tokyo when no offset is given) into UTC epoch ms, or null.
+ */
 export function parseTokyoDateTime(value: string | null | undefined): number | null {
   if (!value) return null;
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?$/.exec(value.trim());
+  const m =
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?(Z|z|([+-])(\d{2}):?(\d{2}))?)?$/.exec(
+      value.trim(),
+    );
   if (!m) return null;
   const year = Number(m[1]);
   const month = Number(m[2]);
   const day = Number(m[3]);
   const hour = Number(m[4] ?? "0");
   const minute = Number(m[5] ?? "0");
-  if (month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
-    return null;
-  }
-  const utc = Date.UTC(year, month - 1, day, hour, minute);
-  if (Number.isNaN(utc)) return null;
-  const dt = new Date(utc);
+  const second = Number(m[6] ?? "0");
+  const ms = m[7] ? Number(m[7].padEnd(3, "0")) : 0;
   if (
-    dt.getUTCFullYear() !== year ||
-    dt.getUTCMonth() !== month - 1 ||
-    dt.getUTCDate() !== day ||
-    dt.getUTCHours() !== hour ||
-    dt.getUTCMinutes() !== minute
+    year < 1000 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59 ||
+    second < 0 ||
+    second > 59
   ) {
     return null;
   }
-  return utc - JST_OFFSET_MS;
+
+  let offsetMs = JST_OFFSET_MS;
+  if (m[8]) {
+    if (m[8] === "Z" || m[8] === "z") {
+      offsetMs = 0;
+    } else {
+      const tzHour = Number(m[10]);
+      const tzMinute = Number(m[11]);
+      if (tzHour > 23 || tzMinute > 59) return null;
+      offsetMs = (m[9] === "-" ? -1 : 1) * (tzHour * 60 + tzMinute) * 60 * 1000;
+    }
+  }
+
+  const utc = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  if (Number.isNaN(utc)) return null;
+  const dt = new Date(utc);
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+    return null;
+  }
+  return utc - offsetMs;
 }
 
 export function isDateString(value: string): boolean {
@@ -91,7 +118,12 @@ function monthRange(d: CalDate, offset: number): [CalDate, CalDate] {
 
 function yearRange(d: CalDate, offset: number): [CalDate, CalDate] {
   const y = d.getUTCFullYear() + offset;
-  return [new Date(Date.UTC(y, 0, 1)), new Date(Date.UTC(y, 11, 31))];
+  // Use setUTCFullYear so years 0..99 do not roll into 1900..1999 like Date.UTC does.
+  const start = new Date(0);
+  start.setUTCFullYear(y, 0, 1);
+  const end = new Date(0);
+  end.setUTCFullYear(y, 11, 31);
+  return [start, end];
 }
 
 const KANJI_DIGITS: Record<string, number> = { 〇: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
@@ -112,16 +144,9 @@ function parseNumber(s: string): number {
 const WEEKDAYS = "月火水木金土日";
 const EN_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 const NUM = "(\\d+|[〇一二三四五六七八九十]+|数)";
-const NUM_BOUNDARY = "(?<![0-9.〇一二三四五六七八九十百千万億数何幾])(?<!\\d,)";
-const DIR = "(前(?!後)|後)";
-
-const HIRA = "[\\p{Script=Hiragana}ー]";
-const WORD_CHAR = "[\\p{L}\\p{N}ー]";
-// Allow mid-sentence hiragana date words only after a content word + particle (excluding "の", e.g. "アプリのきのう")
-const HIRA_LEFT = `(?:(?<!${HIRA})|(?<=${WORD_CHAR}(?:[はがをにでとも]|から|まで)))`;
-const DATE_AFTER_COORD = "(?:一昨日|おととい|昨日|きのう|今日|きょう|本日|明日|あした|明後日|あさって|一昨年|おととし|去年|昨年|今年|来年|再来年)";
-// Allow particles/copula/coordinating dates after hiragana words while rejecting lexical words (e.g. "きょうみ", "きょうと", "きのうする")
-const HIRA_RIGHT = `(?:(?!${HIRA})|(?=[はがをにでのも]|から|まで|って|だけ|こそ|ごろ|くらい|ぐらい|など|とか|です|でした|だった|だよ|だね|でしょ|じゃない|どこ|なに|だれ|[とや]${DATE_AFTER_COORD}))`;
+const NUM_BOUNDARY = "(?<![0-9.〇一二三四五六七八九十百千万億数何幾年月第A-Za-z_])(?<!\\d,)";
+const DIR = "(前(?![後半])|後(?!半))";
+const MAX_OFFSET = { day: 73_000, week: 10_400, month: 2_400, year: 200 } as const;
 
 const JA_RELATIVE_WEEK: Record<string, number> = { 先々週: -2, 先週: -1, 今週: 0, 来週: 1, 再来週: 2 };
 const EN_RELATIVE_WEEK: Record<string, number> = { "last week": -1, "this week": 0, "next week": 1 };
@@ -149,11 +174,26 @@ const dayOffset = (ref: CalDate, offset: number): [CalDate, CalDate] => {
   return [d, d];
 };
 
-const jaUnitRule = (unitRe: string, resolveUnit: (offset: number, ref: CalDate) => [CalDate, CalDate]): Rule => ({
-  re: new RegExp(`${NUM_BOUNDARY}${NUM}\\s*${unitRe}${DIR}`, "g"),
+const HIRA = "[\\p{Script=Hiragana}ー]";
+const WORD_CHAR = "[\\p{L}\\p{N}ー]";
+// Allow mid-sentence hiragana date words only after a content word + particle (excluding "の", e.g. "アプリのきのう")
+const HIRA_LEFT = `(?:(?<!${HIRA})|(?<=${WORD_CHAR}(?:[はがをにでともや]|から|まで)))`;
+const DATE_AFTER_COORD = keys({
+  ...JA_RELATIVE_DAY,
+  ...HIRA_RELATIVE_DAY,
+  ...JA_RELATIVE_WEEK,
+  ...JA_RELATIVE_MONTH,
+  ...JA_RELATIVE_YEAR,
+  ...HIRA_RELATIVE_YEAR,
+});
+// Allow particles/copula/coordinating dates after hiragana words while rejecting lexical words (e.g. "きょうみ", "きょうと", "きのうする")
+const HIRA_RIGHT = `(?:(?!${HIRA})|(?=[はがをにでのも]|から|まで|って|だけ|こそ|ごろ|くらい|ぐらい|など|とか|です|でした|だった|だよ|だね|でしょ|じゃない|どこ|なに|だれ|[とや](?:${DATE_AFTER_COORD})))`;
+
+const jaUnitRule = (unitRe: string, max: number, resolveUnit: (offset: number, ref: CalDate) => [CalDate, CalDate]): Rule => ({
+  re: new RegExp(`${NUM_BOUNDARY}${NUM}[ \\t]*${unitRe}${DIR}`, "g"),
   resolve: (m, ref) => {
     const n = parseNumber(m[1]!);
-    if (!Number.isFinite(n) || n <= 0) return null;
+    if (!Number.isFinite(n) || n <= 0 || n > max) return null;
     return resolveUnit(m[2] === "前" ? -n : n, ref);
   },
 });
@@ -182,24 +222,25 @@ const RULES: Rule[] = [
     re: /\b(last|this|next)[ \t]+weekend\b/gi,
     resolve: (m, ref) => weekendRange(ref, enOffset(m[1]!)),
   },
-  jaUnitRule("日", (n, ref) => dayOffset(ref, n)),
-  jaUnitRule("週間?", (n, ref) => weekRange(ref, n)),
-  jaUnitRule("[かヶカヵケ箇]?月", (n, ref) => monthRange(ref, n)),
-  jaUnitRule("年", (n, ref) => yearRange(ref, n)),
+  jaUnitRule("日", MAX_OFFSET.day, (n, ref) => dayOffset(ref, n)),
+  jaUnitRule("週間?", MAX_OFFSET.week, (n, ref) => weekRange(ref, n)),
+  jaUnitRule("[かヶカヵケ箇]月", MAX_OFFSET.month, (n, ref) => monthRange(ref, n)),
+  jaUnitRule("年", MAX_OFFSET.year, (n, ref) => yearRange(ref, n)),
   {
     re: /(?<![\w.])(?<!\d,)(\d+)[ \t]+(day|week|month|year)s?[ \t]+(ago|later)\b/gi,
     resolve: (m, ref) => {
       const raw = Number(m[1]);
-      if (!Number.isFinite(raw) || raw <= 0) return null;
+      const unit = m[2]!.toLowerCase() as keyof typeof MAX_OFFSET;
+      if (!Number.isFinite(raw) || raw <= 0 || raw > MAX_OFFSET[unit]) return null;
       const n = raw * (m[3]!.toLowerCase() === "ago" ? -1 : 1);
-      switch (m[2]!.toLowerCase()) {
+      switch (unit) {
         case "day":
           return dayOffset(ref, n);
         case "week":
           return weekRange(ref, n);
         case "month":
           return monthRange(ref, n);
-        default:
+        case "year":
           return yearRange(ref, n);
       }
     },
