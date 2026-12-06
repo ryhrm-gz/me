@@ -3,6 +3,7 @@ import { toStandardJsonSchema } from "@valibot/to-json-schema";
 import * as v from "valibot";
 import { MEMORY_STATUSES, MEMORY_TYPES } from "./db/schema";
 import { buildProfile } from "./memory/context";
+import { isDateString } from "./memory/dates";
 import { unindexMemories } from "./memory/embed";
 import { recall } from "./memory/recall";
 import { MAX_REMEMBER_CHARS, remember } from "./memory/remember";
@@ -71,6 +72,9 @@ function buildServer({ env, ctx, scopes, clientId }: ServerDeps): McpServer {
     },
     async ({ query, reference_date, limit }) => {
       if (!query.trim()) return error("query is empty");
+      if (reference_date && !isDateString(reference_date)) {
+        return error("invalid reference_date: expected a valid YYYY-MM-DD date");
+      }
       return text(await recall(env, query.trim(), { referenceDate: reference_date, limit }));
     },
   );

@@ -1,5 +1,6 @@
 import * as v from "valibot";
 import { MEMORY_TYPES } from "../db/schema";
+import { parseTokyoDateTime } from "./dates";
 import { llmJson } from "./llm";
 import { EXTRACT_SYSTEM } from "./prompts";
 
@@ -45,6 +46,8 @@ export function normalizeExtracted(m: ExtractedMemory): ExtractedMemory | null {
   if (topicKey && !TOPIC_KEY_RE.test(topicKey)) topicKey = null;
 
   const queries = [...new Set(m.search_queries.map((q) => q.trim()).filter(Boolean))].slice(0, 5);
+  const rawEventAt = m.type === "event" ? (m.event_at?.trim() || null) : null;
+  const eventAt = rawEventAt && parseTokyoDateTime(rawEventAt) !== null ? rawEventAt : null;
 
   return {
     type: m.type,
@@ -52,6 +55,6 @@ export function normalizeExtracted(m: ExtractedMemory): ExtractedMemory | null {
     summary,
     content,
     search_queries: queries,
-    event_at: m.type === "event" ? m.event_at : null,
+    event_at: eventAt,
   };
 }
