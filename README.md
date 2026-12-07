@@ -16,7 +16,7 @@ A personal memory MCP server on Cloudflare Workers. AI tools (Claude, ChatGPT, C
 2. AI Gateway: create a gateway and put its ID in `AI_GATEWAY_ID`
    - Add your Google AI Studio API key under Provider Keys (BYOK) with the **default** alias. Keys under other aliases are ignored by the AI binding, and requests fall through to Unified Billing
    - Turn on "Require provider credentials" so requests never fall back to Unified Billing (the worker also sends `cf-aig-no-wholesale: true`)
-   - Set a rate limit, and decide the log retention and whether to log request bodies (logs contain full prompts)
+   - Set a rate limit and log retention (the worker sends `cf-aig-collect-log-payload: false` so AI Gateway stores metadata-only logs without request/response bodies; note this header does not affect Logpush)
 3. Use an API key from a Google Cloud project **with billing enabled** (free-tier input may be used to improve Google products), and set budget alerts (e.g. $8 and $10)
 4. Add a WAF rate limiting rule for `/oauth/register` (open Dynamic Client Registration could otherwise fill KV)
 5. If the worker shares a zone with another site, scope WAF, bot and AI crawler rules by hostname so they don't block MCP clients on `/mcp`, `/oauth/*` and `/.well-known/*`, and turn on HSTS for the zone
