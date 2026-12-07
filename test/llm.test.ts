@@ -45,6 +45,7 @@ describe("llmJson", () => {
     expect(params.response_format.json_schema.strict).toBe(true);
     expect(opts.gateway).toEqual({ id: "gw-test" });
     expect(opts.extraHeaders).toEqual({
+      "cf-aig-collect-log-payload": "false",
       "cf-aig-no-wholesale": "true",
       "cf-aig-allowed-providers": "google-ai-studio",
     });
@@ -59,18 +60,24 @@ describe("llmJson", () => {
     expect(result).toEqual({ ok: false });
     expect(timeoutSpy).toHaveBeenCalledWith(8_000);
 
-    const [model, params] = run.mock.calls[0] as [
+    const [model, params, opts] = run.mock.calls[0] as [
       string,
       {
         messages: { role: string; content: string }[];
         response_format: { json_schema: { name: string } };
         reasoning_effort: string;
       },
+      { gateway: { id: string }; extraHeaders: Record<string, string>; signal: AbortSignal },
     ];
     expect(model).toBe("google/gemini-3.5-flash-lite");
     expect(params.reasoning_effort).toBe("minimal");
     expect(params.response_format.json_schema.name).toBe("analyze");
     expect(params.messages[1]).toEqual({ role: "user", content: '{"query":"abc","n":2}' });
+    expect(opts.extraHeaders).toEqual({
+      "cf-aig-collect-log-payload": "false",
+      "cf-aig-no-wholesale": "true",
+      "cf-aig-allowed-providers": "google-ai-studio",
+    });
   });
 
   it("closes nested objects, array items, and union branches in JSON schema while staying lenient at runtime", async () => {
@@ -141,7 +148,7 @@ describe("llmJson", () => {
     expect(await llmJson(makeEnv(prefRun), "analyze", "SYS", "in", SimpleSchema)).toEqual({ ok: true });
   });
 
-  it("falls back to Scout with doubled timeout and no extraHeaders when primary throws an Error", async () => {
+  it("falls back to Scout with doubled timeout and payload-less log header (without BYOK headers) when primary throws an Error", async () => {
     const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const secretPrompt = "PRIVATE_USER_DATA_SHOULD_NOT_APPEAR";
@@ -165,7 +172,7 @@ describe("llmJson", () => {
         max_tokens: number;
         reasoning_effort?: unknown;
       },
-      { gateway: { id: string }; extraHeaders?: unknown; signal: AbortSignal },
+      { gateway: { id: string }; extraHeaders: Record<string, string>; signal: AbortSignal },
     ];
     expect(fbModel).toBe(SCOUT);
     expect(fbParams.max_tokens).toBe(4096);
@@ -173,7 +180,9 @@ describe("llmJson", () => {
     expect(fbParams.response_format.type).toBe("json_schema");
     expect(fbParams.response_format.json_schema).not.toHaveProperty("strict");
     expect(fbOpts.gateway).toEqual({ id: "gw-test" });
-    expect(fbOpts.extraHeaders).toBeUndefined();
+    expect(fbOpts.extraHeaders).toEqual({
+      "cf-aig-collect-log-payload": "false",
+    });
 
     expect(warnSpy).toHaveBeenCalledTimes(1);
     const warnMsg = String(warnSpy.mock.calls[0]?.[0]);
@@ -299,6 +308,7 @@ describe("llmDecide", () => {
     expect(params).toEqual({ input: "shared context", questions });
     expect(opts.gateway).toEqual({ id: "gw-test" });
     expect(opts.extraHeaders).toEqual({
+      "cf-aig-collect-log-payload": "false",
       "cf-aig-no-wholesale": "true",
       "cf-aig-allowed-providers": "google-ai-studio",
     });

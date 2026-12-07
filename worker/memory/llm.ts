@@ -17,7 +17,13 @@ const DECISION_TIMEOUT_MS = 5_000;
 const MAX_DECISION_QUESTIONS = 1_000;
 const DECISION_KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
+const AI_GATEWAY_HEADERS: Record<string, string> = {
+  // Keep metadata logs (tokens, status, duration, cost) without storing personal prompts or responses
+  "cf-aig-collect-log-payload": "false",
+};
+
 const GOOGLE_AI_STUDIO_HEADERS: Record<string, string> = {
+  ...AI_GATEWAY_HEADERS,
   // Never fall through to Unified Billing (Cloudflare credits): use the BYOK key or fail
   "cf-aig-no-wholesale": "true",
   // Gemini models list google-vertex-ai as their primary provider, but the BYOK key is for AI Studio
@@ -143,7 +149,11 @@ export async function llmJson<S extends AnySchema>(
   const raw = await env.AI.run(
     config.fallback,
     { messages, response_format: { type: "json_schema", json_schema: jsonSchema }, max_tokens: 4096 },
-    { gateway: { id: env.AI_GATEWAY_ID }, signal: AbortSignal.timeout(config.timeoutMs * 2) },
+    {
+      gateway: { id: env.AI_GATEWAY_ID },
+      extraHeaders: AI_GATEWAY_HEADERS,
+      signal: AbortSignal.timeout(config.timeoutMs * 2),
+    },
   );
   return parseOutput(raw, schema);
 }
