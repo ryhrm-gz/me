@@ -2,8 +2,9 @@ import * as v from "valibot";
 import type { Memory } from "../db/schema";
 import { describeDateFact, isDateString, mergeDateRanges, resolveRelativeDates, tokyoToday } from "./dates";
 import { embedTexts } from "./embed";
-import { llmJson } from "./llm";
+import { errorName, llmJson } from "./llm";
 import { ANALYZE_SYSTEM } from "./prompts";
+import { RERANK_CANDIDATE_LIMIT, rerankMemories, type RankedMemory } from "./rerank";
 import { activeTopicKeys, getMemories, toView, type MemoryView } from "./store";
 
 const RRF_K = 60;
@@ -29,9 +30,12 @@ const AnalysisSchema = v.object({
 });
 type Analysis = v.InferOutput<typeof AnalysisSchema>;
 
+export type RecallRanking = "rerank" | "rrf";
+
 export type RecallResult = {
   reference_date: string;
   date_facts: string[];
+  ranking: RecallRanking;
   results: (Pick<MemoryView, "id" | "type" | "topic_key" | "summary" | "content" | "event_at" | "updated_at"> & { score: number })[];
 };
 
@@ -43,7 +47,8 @@ export async function recall(env: Env, query: string, opts: { referenceDate?: st
   // Either analysis or embedding may fail without failing recall.
   const resolvedDates = resolveRelativeDates(query, referenceDate);
   const dateFacts = resolvedDates.map(describeDateFact);
-  const dateRanges = mergeDateRanges(resolvedDates).slice(-MAX_DATE_RANGES);
+  const allDateRanges = mergeDateRanges(resolvedDates);
+  const dateRanges = allDateRanges.slice(-MAX_DATE_RANGES);
 
   const keysPromise = activeTopicKeys(env);
   const [keys, analysis, queryVector] = await Promise.all([
@@ -100,11 +105,31 @@ export async function recall(env: Env, query: string, opts: { referenceDate?: st
   ]);
 
   const rows = (await getMemories(env, [...scores.keys()])).filter((m) => m.status === "active");
-  const ranked = rankRows(rows, scores).slice(0, limit);
+  const candidates = rankRows(rows, scores).slice(0, Math.max(RERANK_CANDIDATE_LIMIT, limit));
+
+  // 4. Cross-Encoder reranking with Gemini Decision 1 (falls back to RRF order on error)
+  let reranked: RankedMemory[] = candidates;
+  let ranking: RecallRanking = "rrf";
+  if (candidates.length > 0) {
+    try {
+      reranked = await rerankMemories(env, candidates, {
+        query,
+        referenceDate,
+        dateFacts,
+        dateRanges: allDateRanges,
+      });
+      ranking = "rerank";
+    } catch (e) {
+      console.warn(`recall rerank failed (${errorName(e)}), using RRF order`);
+    }
+  }
+
+  const ranked = reranked.slice(0, limit);
 
   return {
     reference_date: referenceDate,
     date_facts: dateFacts,
+    ranking,
     results: ranked.map(({ memory, score }) => {
       const view = toView(memory);
       return {
