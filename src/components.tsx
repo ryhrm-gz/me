@@ -1,67 +1,86 @@
-import { useState, type ReactNode } from "react";
+import {
+  AlertDialog,
+  AlertDialogBackdrop,
+  AlertDialogClose,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  createConfirm,
+} from "@ui-sdk/solid/alert-dialog";
+import { Button } from "@ui-sdk/solid/button";
+import { Checkbox, CheckboxIndicator } from "@ui-sdk/solid/checkbox";
+import { Field, FieldLabel } from "@ui-sdk/solid/field";
+import { Input } from "@ui-sdk/solid/input";
+import { Textarea } from "@ui-sdk/solid/textarea";
+import { createSignal, Show } from "solid-js";
 import type { Memory } from "./api";
 
-export function TypeBadge({ memory }: { memory: Pick<Memory, "type" | "status"> }) {
+export function TypeBadge(props: { memory: Pick<Memory, "type" | "status"> }) {
   return (
-    <span className="badges">
-      <span className={`badge type-${memory.type}`}>{memory.type}</span>
-      {memory.status !== "active" && <span className={`badge status-${memory.status}`}>{memory.status}</span>}
+    <span class="badges">
+      <span class={["badge", `type-${props.memory.type}`]}>{props.memory.type}</span>
+      <Show when={props.memory.status !== "active"}>
+        {" "}
+        <span class={["badge", `status-${props.memory.status}`]}>{props.memory.status}</span>
+      </Show>
     </span>
   );
 }
 
-export function MemoryMeta({ memory }: { memory: Memory }) {
+export function MemoryMeta(props: { memory: Memory }) {
   return (
-    <div className="meta">
-      {memory.topic_key && <code>{memory.topic_key}</code>}
-      {memory.event_at && <span>📅 {memory.event_at}</span>}
-      {memory.pinned && <span>📌 pinned</span>}
-      <span>updated {memory.updated_at}</span>
-      <span>from {memory.source}</span>
+    <div class="meta">
+      <Show when={props.memory.topic_key}>{(key) => <code>{key()}</code>}</Show>
+      <Show when={props.memory.event_at}>{(at) => <span>📅 {at()}</span>}</Show>
+      <Show when={props.memory.pinned}>
+        <span>📌 pinned</span>
+      </Show>
+      <span>updated {props.memory.updated_at}</span>
+      <span>from {props.memory.source}</span>
     </div>
   );
 }
 
-export function ErrorText({ error }: { error: unknown }) {
-  if (!error) return null;
-  return <p className="error">{error instanceof Error ? error.message : String(error)}</p>;
+export function ErrorText(props: { error: unknown }) {
+  return (
+    <Show when={props.error}>
+      <p class="error">{props.error instanceof Error ? props.error.message : String(props.error)}</p>
+    </Show>
+  );
 }
 
 export type MemoryDraft = Pick<Memory, "summary" | "content" | "topic_key" | "search_queries" | "event_at" | "pinned">;
 
 /** Edit form for an existing memory. Only the fields that apply to its type are shown. */
-export function MemoryEditor({
-  memory,
-  onSave,
-  onCancel,
-  saveLabel = "Save",
-}: {
+export function MemoryEditor(props: {
   memory: Memory;
   onSave: (draft: MemoryDraft) => Promise<void>;
   onCancel: () => void;
   saveLabel?: string;
+  confirmSave?: (summary: string) => string | undefined;
 }) {
-  const keyed = memory.type === "fact" || memory.type === "instruction";
-  const [summary, setSummary] = useState(memory.summary);
-  const [content, setContent] = useState(memory.content);
-  const [topicKey, setTopicKey] = useState(memory.topic_key ?? "");
-  const [queries, setQueries] = useState(memory.search_queries.join("\n"));
-  const [eventAt, setEventAt] = useState(memory.event_at ?? "");
-  const [pinned, setPinned] = useState(memory.pinned);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const keyed = () => props.memory.type === "fact" || props.memory.type === "instruction";
+  const [summary, setSummary] = createSignal(() => props.memory.summary);
+  const [content, setContent] = createSignal(() => props.memory.content);
+  const [topicKey, setTopicKey] = createSignal(() => props.memory.topic_key ?? "");
+  const [queries, setQueries] = createSignal(() => props.memory.search_queries.join("\n"));
+  const [eventAt, setEventAt] = createSignal(() => props.memory.event_at ?? "");
+  const [pinned, setPinned] = createSignal(() => props.memory.pinned);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<unknown>(null);
 
   const save = async () => {
+    const memory = props.memory;
     setBusy(true);
     setError(null);
     try {
-      await onSave({
-        summary,
-        content,
-        topic_key: keyed ? topicKey.trim() || null : memory.topic_key,
-        search_queries: queries.split("\n").map((q) => q.trim()).filter(Boolean),
-        event_at: memory.type === "event" ? eventAt.trim() || null : memory.event_at,
-        pinned,
+      await props.onSave({
+        summary: summary(),
+        content: content(),
+        topic_key: keyed() ? topicKey().trim() || null : memory.topic_key,
+        search_queries: queries().split("\n").map((q) => q.trim()).filter(Boolean),
+        event_at: memory.type === "event" ? eventAt().trim() || null : memory.event_at,
+        pinned: pinned(),
       });
     } catch (e) {
       setError(e);
@@ -71,48 +90,77 @@ export function MemoryEditor({
   };
 
   return (
-    <div className="editor">
-      <Field label="Summary">
-        <input value={summary} onChange={(e) => setSummary(e.target.value)} />
+    <div class="editor">
+      <Field>
+        <FieldLabel>Summary</FieldLabel>
+        <Input value={summary()} onValueChange={setSummary} />
       </Field>
-      <Field label="Content">
-        <textarea rows={3} value={content} onChange={(e) => setContent(e.target.value)} />
+      <Field>
+        <FieldLabel>Content</FieldLabel>
+        <Textarea rows={3} value={content()} onValueChange={setContent} />
       </Field>
-      {keyed && (
-        <Field label="Topic key">
-          <input value={topicKey} placeholder="category.subject" onChange={(e) => setTopicKey(e.target.value)} />
+      <Show when={keyed()}>
+        <Field>
+          <FieldLabel>Topic key</FieldLabel>
+          <Input value={topicKey()} placeholder="category.subject" onValueChange={setTopicKey} />
         </Field>
-      )}
-      {memory.type === "event" && (
-        <Field label="Date (Asia/Tokyo)">
-          <input value={eventAt} placeholder="YYYY-MM-DD or YYYY-MM-DD HH:mm" onChange={(e) => setEventAt(e.target.value)} />
+      </Show>
+      <Show when={props.memory.type === "event"}>
+        <Field>
+          <FieldLabel>Date (Asia/Tokyo)</FieldLabel>
+          <Input value={eventAt()} placeholder="YYYY-MM-DD or YYYY-MM-DD HH:mm" onValueChange={setEventAt} />
         </Field>
-      )}
-      <Field label="Search queries (one per line, up to 5)">
-        <textarea rows={3} value={queries} onChange={(e) => setQueries(e.target.value)} />
+      </Show>
+      <Field>
+        <FieldLabel>Search queries (one per line, up to 5)</FieldLabel>
+        <Textarea rows={3} value={queries()} onValueChange={setQueries} />
       </Field>
-      <label className="check">
-        <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} /> Pinned
-      </label>
-      <ErrorText error={error} />
-      <div className="actions">
-        <button className="primary" disabled={busy} onClick={save}>
-          {saveLabel}
-        </button>
-        <button disabled={busy} onClick={onCancel}>
+      <Field>
+        <Checkbox checked={pinned()} onCheckedChange={(checked) => setPinned(checked === true)}>
+          <CheckboxIndicator />
+        </Checkbox>
+        <FieldLabel>Pinned</FieldLabel>
+      </Field>
+      <ErrorText error={error()} />
+      <div class="actions">
+        <Button data-variant="solid" data-agent-confirm={props.confirmSave?.(summary())} onClick={save}>
+          {props.saveLabel ?? "Save"}
+        </Button>
+        <Button disabled={busy()} onClick={() => props.onCancel()}>
           Cancel
-        </button>
+        </Button>
       </div>
     </div>
   );
 }
 
-export function Field({ label, children }: { label: string; children: ReactNode }) {
+export type ConfirmRequest = { title: string; description?: string; confirmLabel: string; agentConfirm: string };
+
+export const createConfirmDialog = () => createConfirm<ConfirmRequest>();
+
+/**
+ * Asks before a destructive action. The agent gate sits on the confirming button rather than the trigger,
+ * so an agent opens the dialog freely and a person approves once, at the step that acts.
+ */
+export function ConfirmDialog(props: { confirm: ReturnType<typeof createConfirmDialog> }) {
   return (
-    <label className="field">
-      <span>{label}</span>
-      {children}
-    </label>
+    <AlertDialog controller={props.confirm.controller}>
+      <AlertDialogBackdrop />
+      <AlertDialogContent<ConfirmRequest>>
+        {(state) => (
+          <>
+            <AlertDialogTitle>{state.payload?.title}</AlertDialogTitle>
+            <Show when={state.payload?.description}>{(text) => <AlertDialogDescription>{text()}</AlertDialogDescription>}</Show>
+            <div class="actions">
+              <AlertDialogClose>Cancel</AlertDialogClose>
+              <AlertDialogClose data-variant="destructive" value="confirm" data-agent-confirm={state.payload?.agentConfirm}>
+                {state.payload?.confirmLabel}
+              </AlertDialogClose>
+            </div>
+          </>
+        )}
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 

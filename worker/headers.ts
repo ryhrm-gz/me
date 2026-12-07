@@ -2,13 +2,14 @@
  * Content-Security-Policy shared across Worker responses and `public/_headers`.
  *
  * - `'unsafe-inline'` in `style-src` is required for the consent page's inline `<style>` in `worker/consent.ts`.
+ * - `data:` in `img-src` is required for the icons `@ui-sdk/core/web.css` draws as `data:image/svg+xml` masks.
  * - `form-action` is intentionally omitted because Chromium/WebKit also enforce it across redirect chains:
  *   `POST /authorize` redirects to GitHub, which returns to `/auth/github/mcp`, which redirects to the MCP
  *   client's arbitrary `redirect_uri` (e.g., `localhost` or custom URI schemes), so even
  *   `form-action 'self' https://github.com` would break OAuth authorization.
  */
 export const CONTENT_SECURITY_POLICY =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'";
 
 /**
  * Security headers for every Worker response (keep in sync with `public/_headers`).
