@@ -73,7 +73,7 @@ Worker（Hono）
 - Google AI Studio のキーは**課金を有効にしたプロジェクト**のものを使う。無料枠では、入力が Google の製品改善に使われるため
 - Google Cloud で予算アラートを設定する（例: 8 ドル、10 ドル）
 - AI Gateway でレート制限をかける（`remember` の暴走や誤ったループへの備え）
-- AI Gateway のログにはプロンプトの全文が残る。保存期間と、ボディを記録するかどうかを設定する
+- AI Gateway のログにはプロンプトの全文が残る。保存期間と、ボディを記録するかどうかを設定する（`recall` では 1 回あたり最大 30 件の候補記憶を送信するため、ボディを記録しない設定または短い保存期間を推奨する）
 
 ## 5. モデル
 
@@ -81,10 +81,11 @@ Worker（Hono）
 |---|---|---|---|
 | 抽出・分類・検証（`remember`） | Gemini 4 Hydrogen（thinking: low） | Workers AI Llama 4 Scout | 精度が一番効く場所 |
 | クエリ解析（`recall`） | Gemini 3.5 Flash-Lite（thinking: minimal。Gemini 3.x は thinking を切れない） | Workers AI Llama 4 Scout | 毎回呼ばれるので速さを優先する |
+| リランク（`recall`） | Gemini Decision 1 | なし（失敗時は RRF 順にフォールバック） | 出力トークン 0・低遅延で関連度採点とノイズ除外を行う |
 | 埋め込み | Workers AI `@cf/baai/bge-m3` | Workers AI `@cf/pfnet/plamo-embedding-1b` | 多言語対応で、Cloudflare 内で完結する |
 
 - Gemini も Workers AI も `env.AI.run()` で呼ぶ。Gemini は `google/<model>` を指定し、`{ gateway: { id } }` を付ける
-- Gemini がエラーやタイムアウトになったら、予備の Scout に切り替える
+- 抽出（`extract`）とクエリ解析（`analyze`）では、Gemini がエラーやタイムアウトになったら予備の Scout に切り替える（リランクは RRF 順にフォールバックする）
 - 2027 年 1 月以降、Gemini 3.6 Flash の単価は Gemini 4 Hydrogen と同じになる。そのため抽出には Hydrogen を使う
 - モデルは役割ごとの設定で差し替えられるようにする（`llm.ts`）。どれにするかはフェーズ 3 の評価で決める
 - 埋め込みモデルを変えるときは、`reindex` で全件を埋め込み直す（個人規模なら数セント、数分で済む）
@@ -186,7 +187,8 @@ CREATE VIRTUAL TABLE messages_fts USING fts5(
 | `messages_fts` の全文検索 | 0.3 |
 
 4. RRF（k = 60）で統合する。同点なら新しいものを優先する
-5. 結果を返す: 上位の候補（`id`、`type`、`topic_key`、`summary`、`content`、日付、`score`）と、日付の事実
+5. **Cross-Encoder リランク**（`rerank.ts`）: RRF 上位 30 件（`content` は最大 2,000 コードポイントに切り詰め）をタイムアウト 3 秒で `gemini-decision-1` に 1 回で渡し、各記憶に対して 4 段階ルーブリック（`score`）を並列採点する。0..1 に正規化したスコア → 元の RRF スコア → 更新日時の新しい順で並び替え、しきい値（`0.15`）未満のノイズを除外する（全件が明確に無関係な場合は空配列 `[]` を返し、API エラー・不正応答時のみ RRF 順にフォールバックする）
+6. 結果を返す: `ranking`（`"rerank"` | `"rrf"`）、上位の候補（`id`、`type`、`topic_key`、`summary`、`content`、日付、`score`）、日付の事実。`score` は `ranking = "rerank"` のとき 0〜1 の正規化関連度、`ranking = "rrf"` のとき RRF スコアを表す
 
 クエリ解析が失敗した場合は、キー一致と HyDE を省き、日付範囲検索・全文検索・クエリのベクトル検索で返す。
 
@@ -292,6 +294,7 @@ worker/
     store.ts          新旧の連鎖、D1 への保存
     embed.ts          bge-m3、Vectorize への登録・削除、reindex
     recall.ts         クエリ解析、各経路の検索、RRF
+    rerank.ts         Gemini Decision 1 による Cross-Encoder リランク
     dates.ts          日本語の相対日付の解釈
     context.ts        get_context と profile.md の整形
 migrations/

@@ -3,7 +3,9 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import type { Memory, MemoryStatus, MemoryType } from "../worker/db/schema";
 import { parseTokyoDateTime } from "../worker/memory/dates";
+import { DECISION_MODEL, type DecisionScoreQuestion } from "../worker/memory/llm";
 import { buildDateRangeQuery, dateRangeWeight, rankRows, recall, rrf, searchMessagesText, searchTerms, splitTerms, WEIGHTS } from "../worker/memory/recall";
+import { RERANK_CANDIDATE_LIMIT } from "../worker/memory/rerank";
 
 describe("rrf", () => {
   it("adds weighted reciprocal ranks", () => {
@@ -431,18 +433,41 @@ function insertMemory(sqlite: DatabaseSync, m: SeedMemory) {
 }
 
 type AnalyzePayload = { today: string; date_facts?: string[]; existing_topic_keys: string[]; question: string };
+type RerankMemoryEntry = {
+  type: MemoryType;
+  topic_key?: string;
+  summary: string;
+  content: string;
+  event_at?: string;
+  in_date_range?: boolean;
+};
+type RerankPayload = {
+  today: string;
+  date_facts?: string[];
+  question: string;
+  memories: Record<string, RerankMemoryEntry>;
+};
 
 function mockEnv(
   DB: unknown,
   opts: {
     analyze?: (payload: AnalyzePayload) => { topic_keys: string[]; terms: string[]; hyde: string } | null;
+    rerank?: (payload: RerankPayload, questions: Record<string, DecisionScoreQuestion>) => Record<string, number> | null;
     vectorSearch?: (text: string) => string[];
     embedded?: string[];
   } = {},
 ) {
   const embedded = opts.embedded ?? [];
   const AI = {
-    async run(model: string, input: { messages?: { role: string; content: string }[]; text?: string[] }) {
+    async run(
+      model: string,
+      input: {
+        messages?: { role: string; content: string }[];
+        text?: string[];
+        input?: string;
+        questions?: Record<string, DecisionScoreQuestion>;
+      },
+    ) {
       if (model === "@cf/baai/bge-m3") {
         const texts = input.text ?? [];
         const data = texts.map((t) => {
@@ -451,6 +476,24 @@ function mockEnv(
           return [idx];
         });
         return { data };
+      }
+      if (model === DECISION_MODEL) {
+        if (!opts.rerank) throw new Error("rerank disabled");
+        const payload = JSON.parse(input.input ?? "{}") as RerankPayload;
+        const questions = input.questions ?? {};
+        const scores = opts.rerank(payload, questions);
+        if (!scores) throw new Error("rerank failed");
+        const answers: Record<string, unknown> = {};
+        for (const key of Object.keys(questions)) {
+          answers[key] = {
+            type: "score",
+            score: scores[key] ?? 0,
+            probabilities: {},
+            legend: {},
+            confidence: 0.9,
+          };
+        }
+        return { answers };
       }
       if (!opts.analyze) throw new Error("analyze disabled");
       const userMsg = input.messages?.find((m) => m.role === "user")?.content ?? "{}";
@@ -624,5 +667,211 @@ describe("recall with resolved relative dates", () => {
     ])!;
     const multiPlan = sqlite.prepare(`EXPLAIN QUERY PLAN ${multi.sql}`).all(...multi.params) as { detail: string }[];
     expect(multiPlan.some((r) => r.detail.includes("memories_status_type_event_at") && r.detail.includes("event_at>?"))).toBe(true);
+  });
+});
+
+describe("recall with Cross-Encoder reranking", () => {
+  const REF = "2026-12-05";
+
+  function scoreBySummary(payload: RerankPayload, scorer: (entry: RerankMemoryEntry) => number): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const [key, entry] of Object.entries(payload.memories)) {
+      out[key] = scorer(entry);
+    }
+    return out;
+  }
+
+  it("reorders candidates by relevance, drops date-only/keyword noise, and returns normalized scores", async () => {
+    const { sqlite, DB } = createRecallTestDb();
+    insertMemory(sqlite, { id: "e_last_month_other", summary: "渋谷で買い物", eventAt: "2026-11-20" });
+    insertMemory(sqlite, { id: "e_last_month_ramen", summary: "新宿のラーメン屋に行った", eventAt: "2026-11-10" });
+    insertMemory(sqlite, { id: "e_oct_ramen", summary: "横浜のラーメン屋に行った", eventAt: "2026-10-15" });
+
+    const env = mockEnv(DB, {
+      analyze: () => ({ topic_keys: [], terms: ["ラーメン屋"], hyde: "" }),
+      rerank: (payload) =>
+        scoreBySummary(payload, (m) => {
+          if (m.summary.includes("ラーメン屋") && m.in_date_range) return 2.91;
+          if (m.summary.includes("ラーメン屋")) return 1.23;
+          return 0.1;
+        }),
+    });
+
+    const res = await recall(env, "先月行ったラーメン屋", { referenceDate: REF });
+    expect(res.ranking).toBe("rerank");
+    expect(res.results.map((r) => r.id)).toEqual(["e_last_month_ramen", "e_oct_ramen"]);
+    expect(res.results.map((r) => r.score)).toEqual([0.97, 0.41]);
+  });
+
+  it("returns empty results with ranking='rerank' when reranker succeeds and filters out all candidates as noise", async () => {
+    const { sqlite, DB } = createRecallTestDb();
+    insertMemory(sqlite, { id: "e_unrelated", summary: "近所を散歩した", eventAt: "2026-12-04" });
+
+    const env = mockEnv(DB, {
+      rerank: (payload) => scoreBySummary(payload, () => 0.2),
+    });
+
+    const res = await recall(env, "昨日食べたラーメン屋は？", { referenceDate: REF });
+    expect(res.ranking).toBe("rerank");
+    expect(res.results).toEqual([]);
+  });
+
+  it("evaluates up to RERANK_CANDIDATE_LIMIT candidates even when limit is small, and caps at 30", async () => {
+    const { sqlite, DB } = createRecallTestDb();
+    const ids: string[] = [];
+    for (let i = 1; i <= 35; i++) {
+      const id = `m_${String(i).padStart(2, "0")}`;
+      ids.push(id);
+      insertMemory(sqlite, {
+        id,
+        type: "fact",
+        summary: i === 15 ? "お気に入りのコーヒー豆はエチオピア" : `雑記 ${i}`,
+        updatedAt: 1000 - i,
+      });
+    }
+
+    let seenCount = 0;
+    const env = mockEnv(DB, {
+      vectorSearch: () => ids,
+      rerank: (payload) => {
+        seenCount = Object.keys(payload.memories).length;
+        return scoreBySummary(payload, (m) => (m.summary.includes("エチオピア") ? 3.0 : 0.9));
+      },
+    });
+
+    const res = await recall(env, "好きなコーヒー豆は？", { referenceDate: REF, limit: 5 });
+    expect(res.ranking).toBe("rerank");
+    expect(seenCount).toBe(RERANK_CANDIDATE_LIMIT);
+    expect(res.results).toHaveLength(5);
+    expect(res.results[0]?.id).toBe("m_15");
+    expect(res.results[0]?.score).toBe(1);
+  });
+
+  it("passes date_facts and accurate in_date_range metadata into the rerank payload", async () => {
+    const { sqlite, DB } = createRecallTestDb();
+    insertMemory(sqlite, { id: "e_in", summary: "渋谷でランチ", eventAt: "2026-11-27T12:00" });
+    insertMemory(sqlite, { id: "e_out", summary: "横浜でランチ", eventAt: "2026-11-30T00:00" });
+    insertMemory(sqlite, { id: "f_lunch", type: "fact", topicKey: "food.lunch", summary: "ランチは麺類が多い" });
+
+    let captured: RerankPayload | undefined;
+    const env = mockEnv(DB, {
+      analyze: () => ({ topic_keys: ["food.lunch"], terms: ["ランチ"], hyde: "" }),
+      rerank: (payload) => {
+        captured = payload;
+        return scoreBySummary(payload, (m) => (m.in_date_range ? 3.0 : 1.5));
+      },
+    });
+
+    const res = await recall(env, "先週ランチどこ行った？", { referenceDate: REF });
+    expect(res.ranking).toBe("rerank");
+    expect(captured?.today).toBe(REF);
+    expect(captured?.date_facts).toEqual(["先週 = 2026-11-23〜2026-11-29"]);
+    const bySummary = Object.fromEntries(Object.values(captured!.memories).map((m) => [m.summary, m]));
+    expect(bySummary["渋谷でランチ"]?.in_date_range).toBe(true);
+    expect(bySummary["横浜でランチ"]?.in_date_range).toBe(false);
+    expect("in_date_range" in bySummary["ランチは麺類が多い"]!).toBe(false);
+  });
+
+  it("passes English relative date facts and in_date_range flags into the rerank payload", async () => {
+    const { sqlite, DB } = createRecallTestDb();
+    insertMemory(sqlite, { id: "e_in", summary: "Hiking at Mt. Takao", eventAt: "2026-11-28" });
+    insertMemory(sqlite, { id: "e_out", summary: "Dinner in Ginza", eventAt: "2026-12-02" });
+
+    let captured: RerankPayload | undefined;
+    const env = mockEnv(DB, {
+      analyze: () => ({ topic_keys: [], terms: ["Dinner"], hyde: "" }),
+      rerank: (payload) => {
+        captured = payload;
+        return scoreBySummary(payload, (m) => (m.in_date_range ? 3.0 : 0.2));
+      },
+    });
+
+    const res = await recall(env, "what did I do last week?", { referenceDate: REF });
+    expect(res.ranking).toBe("rerank");
+    expect(res.date_facts).toEqual(["last week = 2026-11-23〜2026-11-29"]);
+    expect(captured?.date_facts).toEqual(["last week = 2026-11-23〜2026-11-29"]);
+    const bySummary = Object.fromEntries(Object.values(captured!.memories).map((m) => [m.summary, m]));
+    expect(bySummary["Hiking at Mt. Takao"]?.in_date_range).toBe(true);
+    expect(bySummary["Dinner in Ginza"]?.in_date_range).toBe(false);
+    expect(res.results.map((r) => r.id)).toEqual(["e_in"]);
+  });
+
+  it("uses all resolved date ranges (beyond SQL's 10-range cap) for in_date_range in rerank", async () => {
+    const { sqlite, DB } = createRecallTestDb();
+    // 12日前 relative to 2026-12-05 is 2026-11-23 (oldest, truncated from SQL date_range when 12 ranges exist)
+    insertMemory(sqlite, { id: "e_oldest", summary: "紅葉を見に行った", eventAt: "2026-11-23" });
+    insertMemory(sqlite, { id: "e_newer", summary: "カフェに行った", eventAt: "2026-12-04" });
+
+    let captured: RerankPayload | undefined;
+    const env = mockEnv(DB, {
+      analyze: () => ({ topic_keys: [], terms: ["紅葉"], hyde: "" }),
+      rerank: (payload) => {
+        captured = payload;
+        return scoreBySummary(payload, (m) => (m.summary.includes("紅葉") ? 3.0 : 1.0));
+      },
+    });
+
+    const query = "12日前 11日前 10日前 9日前 8日前 7日前 6日前 5日前 4日前 3日前 2日前 1日前 何した？";
+    const res = await recall(env, query, { referenceDate: REF });
+    expect(res.date_facts).toHaveLength(12);
+    const bySummary = Object.fromEntries(Object.values(captured!.memories).map((m) => [m.summary, m]));
+    expect(bySummary["紅葉を見に行った"]?.in_date_range).toBe(true);
+    expect(bySummary["カフェに行った"]?.in_date_range).toBe(true);
+    expect(res.results[0]?.id).toBe("e_oldest");
+  });
+
+  it("does not invoke gemini-decision-1 when zero active memories match RRF", async () => {
+    const { DB } = createRecallTestDb();
+    const rerankSpy = vi.fn(() => ({}));
+    const env = mockEnv(DB, { rerank: rerankSpy });
+
+    const res = await recall(env, "存在しない話題", { referenceDate: REF });
+    expect(res.ranking).toBe("rrf");
+    expect(res.results).toEqual([]);
+    expect(rerankSpy).not.toHaveBeenCalled();
+  });
+
+  it("falls back to RRF order, ranking='rrf', and warns safely when Decision throws or returns invalid output", async () => {
+    const { sqlite, DB } = createRecallTestDb();
+    const secretContent = "SECRET_MEMORY_USER_WORKS_AT_ACME";
+    const secretQuery = "SECRET_QUERY_WHERE_DOES_USER_WORK";
+    insertMemory(sqlite, {
+      id: "f_work",
+      type: "fact",
+      topicKey: "work.employer",
+      summary: "Acme 勤務",
+      content: secretContent,
+    });
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const envThrow = mockEnv(DB, {
+        analyze: () => ({ topic_keys: ["work.employer"], terms: [], hyde: "" }),
+        rerank: () => null,
+      });
+      const resThrow = await recall(envThrow, secretQuery, { referenceDate: REF });
+      expect(resThrow.ranking).toBe("rrf");
+      expect(resThrow.results.map((r) => r.id)).toEqual(["f_work"]);
+      expect(resThrow.results[0]?.score).toBeCloseTo(3 / 61, 4);
+
+      const envBadScore = mockEnv(DB, {
+        analyze: () => ({ topic_keys: ["work.employer"], terms: [], hyde: "" }),
+        rerank: () => ({ m0: 99 }),
+      });
+      const resBad = await recall(envBadScore, secretQuery, { referenceDate: REF });
+      expect(resBad.ranking).toBe("rrf");
+      expect(resBad.results.map((r) => r.id)).toEqual(["f_work"]);
+      expect(resBad.results[0]?.score).toBeCloseTo(3 / 61, 4);
+
+      const warnings = warnSpy.mock.calls.map((c) => String(c[0]));
+      expect(warnings.some((w) => w.includes("recall rerank failed"))).toBe(true);
+      expect(warnings.some((w) => w.includes("decision model output does not match schema"))).toBe(true);
+      for (const w of warnings) {
+        expect(w).not.toContain(secretContent);
+        expect(w).not.toContain(secretQuery);
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
