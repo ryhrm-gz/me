@@ -320,6 +320,49 @@ describe("llmDecide", () => {
     expect("unexpected_extra" in result.answers).toBe(false);
   });
 
+  it("unwraps Cloudflare AI binding `{ state: 'Completed', result }` and `{ result }` envelopes", async () => {
+    const run = vi
+      .fn<AiRunFn>()
+      .mockResolvedValueOnce({
+        state: "Completed",
+        result: {
+          answers: {
+            q0: {
+              type: "score",
+              score: 2.97,
+              probabilities: { "0": 0.001, "1": 0.002, "2": 0.022, "3": 0.975 },
+              legend: { "0": "bad", "1": "weak", "2": "good", "3": "direct" },
+              confidence: 0.975,
+            },
+          },
+          usage: { total_input_tokens: 200, total_output_tokens: 0, total_tokens: 200 },
+        },
+      })
+      .mockResolvedValueOnce({
+        result: {
+          answers: {
+            q0: {
+              type: "score",
+              score: 1.5,
+              probabilities: { "0": 0, "1": 0.5, "2": 0.5, "3": 0 },
+              legend: { "0": "bad", "1": "weak", "2": "good", "3": "direct" },
+              confidence: 0.5,
+            },
+          },
+        },
+      });
+
+    const questions = {
+      q0: { type: "score", instructions: "How relevant?", criteria: ["bad", "weak", "good", "direct"] },
+    } satisfies Record<string, DecisionQuestion>;
+
+    const wrapped = await llmDecide(makeEnv(run), "shared context", questions);
+    expect(wrapped.answers.q0.score).toBe(2.97);
+
+    const resultOnly = await llmDecide(makeEnv(run), "shared context", questions);
+    expect(resultOnly.answers.q0.score).toBe(1.5);
+  });
+
   it("supports custom timeoutMs option", async () => {
     const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
     const run = vi.fn<AiRunFn>(async () => ({
@@ -400,6 +443,30 @@ describe("llmDecide", () => {
     [
       "safety error response",
       { error: { code: "safety", message: "Request blocked for SECRET_PERSONAL_NAME_TARO" } },
+    ],
+    [
+      "non-Completed envelope state",
+      {
+        state: "Failed",
+        result: {
+          answers: {
+            q0: {
+              type: "score",
+              score: 2,
+              probabilities: { "2": 1 },
+              legend: { "0": "a", "1": "b", "2": "c", "3": "d" },
+              confidence: 1,
+            },
+          },
+        },
+      },
+    ],
+    [
+      "Completed envelope wrapping safety error",
+      {
+        state: "Completed",
+        result: { error: { code: "safety", message: "Request blocked for SECRET_PERSONAL_NAME_TARO" } },
+      },
     ],
   ])("throws LlmError without leaking output on %s", async (_label, raw) => {
     const run = vi.fn<AiRunFn>(async () => raw);

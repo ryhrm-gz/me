@@ -186,7 +186,7 @@ export async function llmDecide<Q extends Record<string, DecisionQuestion>>(
     },
   );
 
-  const parsed = v.safeParse(DecisionResponseSchema, raw);
+  const parsed = v.safeParse(DecisionResponseSchema, unwrapDecisionPayload(raw));
   // Issue details are not included: they can quote the output, which contains personal data
   if (!parsed.success) throw new LlmError("decision model output does not match schema");
 
@@ -209,6 +209,18 @@ export async function llmDecide<Q extends Record<string, DecisionQuestion>>(
   }
 
   return { answers } as DecisionResult<Q>;
+}
+
+function unwrapDecisionPayload(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  if (Object.hasOwn(raw, "answers")) return raw;
+  const r = raw as Record<string, unknown>;
+  // Cloudflare's AI binding wraps google/gemini-decision-1 responses in `{ state: "Completed", result: { answers, usage } }`,
+  // whereas schema-output.json documents `{ answers, usage }` at the top level. Accept both shapes.
+  if (Object.hasOwn(r, "result") && (!Object.hasOwn(r, "state") || r.state === "Completed")) {
+    return r.result;
+  }
+  return raw;
 }
 
 function hasEmptyDecisionInput(input: DecisionInput): boolean {
