@@ -4,6 +4,10 @@ allowBuilds:
 permissions:
   '@cloudflare/workers-oauth-provider':
     skills: false
+  '@solidjs/web':
+    skills: true
+  solid-js:
+    skills: [reactivity-diagnostics, solid-2.0, solid-2.0-cheatsheet]
 skills:
   dirs:
     - .agents/skills
