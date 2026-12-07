@@ -1,91 +1,107 @@
-import { useState } from "react";
+import { Button } from "@ui-sdk/solid/button";
+import { Field, FieldLabel } from "@ui-sdk/solid/field";
+import { Input } from "@ui-sdk/solid/input";
+import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
+import { Select, SelectContent, SelectTrigger, SelectValue } from "@ui-sdk/solid/select";
+import { Textarea } from "@ui-sdk/solid/textarea";
+import { createSignal, For, Show } from "solid-js";
 import { api, MEMORY_TYPES, type Memory, type MemoryType } from "../api";
-import { ErrorText, Field, MemoryMeta, TypeBadge } from "../components";
+import { ErrorText, MemoryMeta, TypeBadge } from "../components";
 
 type Result = { saved: Memory[]; changes: string[]; already_remembered?: boolean };
 
-export function Add({ onChange }: { onChange: () => void }) {
-  const [mode, setMode] = useState<"text" | "form">("text");
-  const [result, setResult] = useState<Result | null>(null);
+const TYPE_ITEMS = [...MEMORY_TYPES];
+
+export function Add(props: { onChange: () => void }) {
+  const [mode, setMode] = createSignal<"text" | "form">("text");
+  const [result, setResult] = createSignal<Result | null>(null);
 
   const done = (r: Result) => {
     setResult(r);
-    onChange();
+    props.onChange();
   };
 
   return (
     <section>
       <h2>Add memories</h2>
-      <div className="segmented">
-        <button className={mode === "text" ? "on" : ""} onClick={() => setMode("text")}>
-          Free text
-        </button>
-        <button className={mode === "form" ? "on" : ""} onClick={() => setMode("form")}>
-          Single memory
-        </button>
-      </div>
-      {mode === "text" ? <FreeText onDone={done} /> : <SingleForm onDone={done} />}
-      {result && <ResultView result={result} />}
+      <SegmentedControl
+        aria-label="Input mode"
+        value={mode()}
+        onValueChange={(next) => {
+          if (next === "text" || next === "form") setMode(next);
+        }}
+      >
+        <SegmentedControlIndicator />
+        <SegmentedControlItem value="text">Free text</SegmentedControlItem>
+        <SegmentedControlItem value="form">Single memory</SegmentedControlItem>
+      </SegmentedControl>
+      <Show when={mode() === "text"} fallback={<SingleForm onDone={done} />}>
+        <FreeText onDone={done} />
+      </Show>
+      <Show when={result()}>{(r) => <ResultView result={r()} />}</Show>
     </section>
   );
 }
 
-function FreeText({ onDone }: { onDone: (r: Result) => void }) {
-  const [content, setContent] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+function FreeText(props: { onDone: (r: Result) => void }) {
+  const [content, setContent] = createSignal("");
+  const [error, setError] = createSignal<unknown>(null);
 
   const submit = async () => {
-    setBusy(true);
     setError(null);
     try {
-      onDone(await api.remember(content));
+      props.onDone(await api.remember(content()));
       setContent("");
     } catch (e) {
       setError(e);
-    } finally {
-      setBusy(false);
     }
   };
 
   return (
-    <div>
-      <p className="hint">
+    <div class="free-text">
+      <p class="hint">
         Paste anything about yourself, for example what another AI says it remembers about you. It is split into memories, checked and
         saved as active.
       </p>
-      <textarea rows={10} value={content} onChange={(e) => setContent(e.target.value)} placeholder="I work as ... I use ... Please answer in ..." />
-      <ErrorText error={error} />
-      <button className="primary" disabled={busy || !content.trim()} onClick={submit}>
-        {busy ? "Extracting..." : "Remember"}
-      </button>
+      <Field>
+        <FieldLabel>Text to remember</FieldLabel>
+        <Textarea rows={10} value={content()} onValueChange={setContent} placeholder="I work as ... I use ... Please answer in ..." />
+      </Field>
+      <ErrorText error={error()} />
+      <Button
+        data-variant="solid"
+        disabled={!content().trim()}
+        pendingAnnouncement="Extracting"
+        data-agent-confirm="Saves what this text says about you; response preferences in it become active for every AI tool"
+        onClick={submit}
+      >
+        {(state) => (state.pending ? "Extracting..." : "Remember")}
+      </Button>
     </div>
   );
 }
 
-function SingleForm({ onDone }: { onDone: (r: Result) => void }) {
-  const [type, setType] = useState<MemoryType>("fact");
-  const [topicKey, setTopicKey] = useState("");
-  const [summary, setSummary] = useState("");
-  const [content, setContent] = useState("");
-  const [queries, setQueries] = useState("");
-  const [eventAt, setEventAt] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const keyed = type === "fact" || type === "instruction";
+function SingleForm(props: { onDone: (r: Result) => void }) {
+  const [type, setType] = createSignal<MemoryType>("fact");
+  const [topicKey, setTopicKey] = createSignal("");
+  const [summary, setSummary] = createSignal("");
+  const [content, setContent] = createSignal("");
+  const [queries, setQueries] = createSignal("");
+  const [eventAt, setEventAt] = createSignal("");
+  const [error, setError] = createSignal<unknown>(null);
+  const keyed = () => type() === "fact" || type() === "instruction";
 
   const submit = async () => {
-    setBusy(true);
     setError(null);
     try {
-      onDone(
+      props.onDone(
         await api.create({
-          type,
-          topic_key: keyed ? topicKey.trim() || null : null,
-          summary,
-          content,
-          search_queries: queries.split("\n").map((q) => q.trim()).filter(Boolean),
-          event_at: type === "event" ? eventAt.trim() || null : null,
+          type: type(),
+          topic_key: keyed() ? topicKey().trim() || null : null,
+          summary: summary(),
+          content: content(),
+          search_queries: queries().split("\n").map((q) => q.trim()).filter(Boolean),
+          event_at: type() === "event" ? eventAt().trim() || null : null,
         }),
       );
       setSummary("");
@@ -94,69 +110,93 @@ function SingleForm({ onDone }: { onDone: (r: Result) => void }) {
       setEventAt("");
     } catch (e) {
       setError(e);
-    } finally {
-      setBusy(false);
     }
   };
 
   return (
-    <div className="editor">
-      <p className="hint">Saved exactly as entered, without the LLM. A memory with the same topic key replaces the current one.</p>
-      <Field label="Type">
-        <select value={type} onChange={(e) => setType(e.target.value as MemoryType)}>
-          {MEMORY_TYPES.map((t) => (
-            <option key={t}>{t}</option>
-          ))}
-        </select>
+    <div class="editor">
+      <p class="hint">Saved exactly as entered, without the LLM. A memory with the same topic key replaces the current one.</p>
+      <Field>
+        <FieldLabel>Type</FieldLabel>
+        <Select
+          items={TYPE_ITEMS}
+          value={type()}
+          onValueChange={(next) => {
+            if (next) setType(next as MemoryType);
+          }}
+        >
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent />
+        </Select>
       </Field>
-      {keyed && (
-        <Field label="Topic key">
-          <input value={topicKey} placeholder="tools.editor" onChange={(e) => setTopicKey(e.target.value)} />
+      <Show when={keyed()}>
+        <Field>
+          <FieldLabel>Topic key</FieldLabel>
+          <Input value={topicKey()} placeholder="tools.editor" onValueChange={setTopicKey} />
         </Field>
-      )}
-      <Field label="Summary">
-        <input value={summary} onChange={(e) => setSummary(e.target.value)} />
+      </Show>
+      <Field>
+        <FieldLabel>Summary</FieldLabel>
+        <Input value={summary()} onValueChange={setSummary} />
       </Field>
-      <Field label="Content (optional)">
-        <textarea rows={3} value={content} onChange={(e) => setContent(e.target.value)} />
+      <Field>
+        <FieldLabel>Content (optional)</FieldLabel>
+        <Textarea rows={3} value={content()} onValueChange={setContent} />
       </Field>
-      {type === "event" && (
-        <Field label="Date (Asia/Tokyo)">
-          <input value={eventAt} placeholder="YYYY-MM-DD or YYYY-MM-DD HH:mm" onChange={(e) => setEventAt(e.target.value)} />
+      <Show when={type() === "event"}>
+        <Field>
+          <FieldLabel>Date (Asia/Tokyo)</FieldLabel>
+          <Input value={eventAt()} placeholder="YYYY-MM-DD or YYYY-MM-DD HH:mm" onValueChange={setEventAt} />
         </Field>
-      )}
-      <Field label="Search queries (one per line, optional)">
-        <textarea rows={3} value={queries} onChange={(e) => setQueries(e.target.value)} />
+      </Show>
+      <Field>
+        <FieldLabel>Search queries (one per line, optional)</FieldLabel>
+        <Textarea rows={3} value={queries()} onValueChange={setQueries} />
       </Field>
-      <ErrorText error={error} />
-      <button className="primary" disabled={busy || !summary.trim()} onClick={submit}>
-        Save
-      </button>
+      <ErrorText error={error()} />
+      <div>
+        <Button
+          data-variant="solid"
+          disabled={!summary().trim()}
+          data-agent-confirm={
+            type() === "instruction" ? `Saves "${summary()}" as an active response preference every AI tool will follow` : undefined
+          }
+          onClick={submit}
+        >
+          Save
+        </Button>
+      </div>
     </div>
   );
 }
 
-function ResultView({ result }: { result: Result }) {
-  if (result.already_remembered) return <p className="hint">This exact text was already remembered. Nothing changed.</p>;
+function ResultView(props: { result: Result }) {
   return (
-    <div className="result">
-      <h3>Saved {result.saved.length} memories</h3>
-      {result.changes.length > 0 && (
-        <ul className="changes">
-          {result.changes.map((c) => (
-            <li key={c}>{c}</li>
-          ))}
+    <Show
+      when={!props.result.already_remembered}
+      fallback={<p class="hint">This exact text was already remembered. Nothing changed.</p>}
+    >
+      <div class="result">
+        <h3>Saved {props.result.saved.length} memories</h3>
+        <Show when={props.result.changes.length > 0}>
+          <ul class="changes">
+            <For each={props.result.changes}>{(c) => <li>{c}</li>}</For>
+          </ul>
+        </Show>
+        <ul class="cards">
+          <For each={props.result.saved}>
+            {(m) => (
+              <li class="card">
+                <TypeBadge memory={m} />
+                <p class="summary">{m.summary}</p>
+                <MemoryMeta memory={m} />
+              </li>
+            )}
+          </For>
         </ul>
-      )}
-      <ul className="cards">
-        {result.saved.map((m) => (
-          <li key={m.id} className="card">
-            <TypeBadge memory={m} />
-            <p className="summary">{m.summary}</p>
-            <MemoryMeta memory={m} />
-          </li>
-        ))}
-      </ul>
-    </div>
+      </div>
+    </Show>
   );
 }

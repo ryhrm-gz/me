@@ -49,7 +49,7 @@ MCP クライアント（Claude / ChatGPT / Cursor ...）
 Worker（Hono）
  ├─ /mcp     … get_context / recall / list / remember / forget
  ├─ /api/*   … 管理用 API（署名付き Cookie のセッション）
- └─ /*       … 管理画面（React SPA）
+ └─ /*       … 管理画面（Solid SPA）
    │
    ├─ D1          … memories / messages / FTS5（trigram）
    ├─ Vectorize   … 記憶の埋め込み（bge-m3、1024 次元、cosine）
