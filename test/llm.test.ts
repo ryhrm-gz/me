@@ -1,6 +1,6 @@
 import * as v from "valibot";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LlmError, llmJson } from "../worker/memory/llm";
+import { DECISION_MODEL, LlmError, llmDecide, llmJson, type DecisionQuestion } from "../worker/memory/llm";
 
 const SimpleSchema = v.object({ ok: v.boolean() });
 const SCOUT = "@cf/meta/llama-4-scout-17b-16e-instruct";
@@ -253,5 +253,207 @@ describe("llmJson", () => {
       .mockRejectedValueOnce(new Error("fallback down"));
 
     await expect(llmJson(makeEnv(run), "analyze", "SYS", "in", SimpleSchema)).rejects.toThrow("fallback down");
+  });
+});
+
+describe("llmDecide", () => {
+  it("calls gemini-decision-1 with BYOK headers, 5s timeout, and parses noul, choice, and score answers", async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    const run = vi.fn<AiRunFn>(async () => ({
+      answers: {
+        is_rel: { type: "noul", noul: 0.92, confidence: 0.92 },
+        dept: {
+          type: "choice",
+          choice: "tools",
+          probabilities: { tools: 0.8, work: 0.2 },
+          confidence: 0.8,
+        },
+        rank_0: {
+          type: "score",
+          score: 2.5,
+          probabilities: { "0": 0.05, "1": 0.05, "2": 0.25, "3": 0.65 },
+          legend: { "0": "bad", "1": "weak", "2": "good", "3": "direct" },
+          confidence: 0.65,
+        },
+        unexpected_extra: { type: "noul", noul: 0.5, confidence: 0.5 },
+      },
+      usage: { total_input_tokens: 120, total_output_tokens: 0, total_tokens: 120 },
+    }));
+
+    const questions = {
+      is_rel: { type: "noul", instructions: "Is it relevant?" },
+      dept: { type: "choice", instructions: "Which topic?", criteria: { tools: "Tools", work: "Work" } },
+      rank_0: { type: "score", instructions: "How relevant?", criteria: ["bad", "weak", "good", "direct"] },
+    } satisfies Record<string, DecisionQuestion>;
+
+    const result = await llmDecide(makeEnv(run), "shared context", questions);
+
+    expect(timeoutSpy).toHaveBeenCalledWith(5_000);
+    expect(run).toHaveBeenCalledTimes(1);
+    const [model, params, opts] = run.mock.calls[0] as [
+      string,
+      { input: unknown; questions: unknown },
+      { gateway: { id: string }; extraHeaders: Record<string, string>; signal: AbortSignal },
+    ];
+    expect(model).toBe(DECISION_MODEL);
+    expect(params).toEqual({ input: "shared context", questions });
+    expect(opts.gateway).toEqual({ id: "gw-test" });
+    expect(opts.extraHeaders).toEqual({
+      "cf-aig-no-wholesale": "true",
+      "cf-aig-allowed-providers": "google-ai-studio",
+    });
+    expect(opts.signal).toBeInstanceOf(AbortSignal);
+
+    expect(result.answers.is_rel).toEqual({ type: "noul", noul: 0.92, confidence: 0.92 });
+    expect(result.answers.dept.choice).toBe("tools");
+    expect(result.answers.rank_0.score).toBe(2.5);
+    expect("unexpected_extra" in result.answers).toBe(false);
+  });
+
+  it("supports custom timeoutMs option", async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    const run = vi.fn<AiRunFn>(async () => ({
+      answers: { q0: { type: "noul", noul: 0.9, confidence: 0.9 } },
+    }));
+
+    await llmDecide(makeEnv(run), "context", { q0: { type: "noul", instructions: "ok?" } }, { timeoutMs: 3_000 });
+    expect(timeoutSpy).toHaveBeenCalledWith(3_000);
+  });
+
+  it("clamps score within floating-point epsilon of [0, maxLevel]", async () => {
+    const run = vi
+      .fn<AiRunFn>()
+      .mockResolvedValueOnce({
+        answers: {
+          q0: {
+            type: "score",
+            score: 3 + 1e-12,
+            probabilities: { "3": 1 },
+            legend: { "0": "a", "1": "b", "2": "c", "3": "d" },
+            confidence: 1,
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        answers: {
+          q0: {
+            type: "score",
+            score: -1e-12,
+            probabilities: { "0": 1 },
+            legend: { "0": "a", "1": "b", "2": "c", "3": "d" },
+            confidence: 1,
+          },
+        },
+      });
+
+    const questions = { q0: { type: "score", instructions: "rate", criteria: ["a", "b", "c", "d"] } } satisfies Record<
+      string,
+      DecisionQuestion
+    >;
+
+    const resMax = await llmDecide(makeEnv(run), [{ type: "text", text: "hello" }], questions);
+    expect(resMax.answers.q0.score).toBe(3);
+
+    const resNeg = await llmDecide(makeEnv(run), [{ type: "text", text: "hello" }], questions);
+    expect(Object.is(resNeg.answers.q0.score, 0)).toBe(true);
+  });
+
+  it("throws LlmError when choice answer is outside criteria keys", async () => {
+    const run = vi.fn<AiRunFn>(async () => ({
+      answers: {
+        dept: {
+          type: "choice",
+          choice: "unknown_dept",
+          probabilities: { tools: 0.5, work: 0.5 },
+          confidence: 0.5,
+        },
+      },
+    }));
+
+    await expect(
+      llmDecide(makeEnv(run), "context", {
+        dept: { type: "choice", instructions: "Which topic?", criteria: { tools: "Tools", work: "Work" } },
+      }),
+    ).rejects.toSatisfy(
+      (e: unknown) => e instanceof LlmError && e.message === "decision model output does not match schema",
+    );
+  });
+
+  it.each<[string, unknown]>([
+    ["score exceeding max level", { answers: { q0: { type: "score", score: 3.1, probabilities: {}, legend: {}, confidence: 1 } } }],
+    ["negative score", { answers: { q0: { type: "score", score: -0.01, probabilities: {}, legend: {}, confidence: 1 } } }],
+    ["NaN score", { answers: { q0: { type: "score", score: Number.NaN, probabilities: {}, legend: {}, confidence: 1 } } }],
+    ["missing answer key", { answers: {} }],
+    ["mismatched answer type", { answers: { q0: { type: "noul", noul: 0.8, confidence: 0.8 } } }],
+    ["null output", null],
+    ["empty object output", {}],
+    [
+      "safety error response",
+      { error: { code: "safety", message: "Request blocked for SECRET_PERSONAL_NAME_TARO" } },
+    ],
+  ])("throws LlmError without leaking output on %s", async (_label, raw) => {
+    const run = vi.fn<AiRunFn>(async () => raw);
+    await expect(
+      llmDecide(makeEnv(run), "context", {
+        q0: { type: "score", instructions: "rate", criteria: ["a", "b", "c", "d"] },
+      }),
+    ).rejects.toSatisfy(
+      (e: unknown) =>
+        e instanceof LlmError &&
+        e.message === "decision model output does not match schema" &&
+        !e.message.includes("SECRET_PERSONAL_NAME_TARO"),
+    );
+  });
+
+  it("validates local arguments without calling AI binding", async () => {
+    const run = vi.fn<AiRunFn>(async () => ({}));
+    const env = makeEnv(run);
+    const validQ = { q0: { type: "noul", instructions: "ok?" } } as const;
+
+    await expect(llmDecide(env, "", validQ)).rejects.toThrow("decision input is empty");
+    await expect(llmDecide(env, "   \n\t ", validQ)).rejects.toThrow("decision input is empty");
+    await expect(llmDecide(env, [], validQ)).rejects.toThrow("decision input is empty");
+    await expect(llmDecide(env, { type: "text", text: "" }, validQ)).rejects.toThrow("decision input is empty");
+    await expect(llmDecide(env, { type: "text", text: " \n " }, validQ)).rejects.toThrow("decision input is empty");
+    await expect(llmDecide(env, [{ type: "text", text: "  " }], validQ)).rejects.toThrow("decision input is empty");
+    await expect(llmDecide(env, [{ type: "text", text: "ok" }, { type: "text", text: "" }], validQ)).rejects.toThrow(
+      "decision input is empty",
+    );
+    await expect(llmDecide(env, "ok", {})).rejects.toThrow("decision requires at least one question");
+    await expect(llmDecide(env, "ok", { "bad key!": { type: "noul", instructions: "ok?" } })).rejects.toThrow(
+      "invalid decision question key",
+    );
+    await expect(llmDecide(env, "ok", { ["k".repeat(65)]: { type: "noul", instructions: "ok?" } })).rejects.toThrow(
+      "invalid decision question key",
+    );
+
+    const tooMany: Record<string, DecisionQuestion> = {};
+    for (let i = 0; i < 1001; i++) tooMany[`q${i}`] = { type: "noul", instructions: "ok?" };
+    await expect(llmDecide(env, "ok", tooMany)).rejects.toThrow("too many decision questions");
+
+    expect(run).not.toHaveBeenCalled();
+
+    // Multi-block input with a whitespace-only separator block is allowed when other blocks have content
+    const okRun = vi.fn<AiRunFn>(async () => ({ answers: { q0: { type: "noul", noul: 0.8, confidence: 0.8 } } }));
+    const multiOut = await llmDecide(
+      makeEnv(okRun),
+      [
+        { type: "text", text: "a" },
+        { type: "text", text: "\n" },
+        { type: "text", text: "b" },
+      ],
+      validQ,
+    );
+    expect(multiOut.answers.q0.noul).toBe(0.8);
+    expect(okRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("propagates runtime errors from env.AI.run", async () => {
+    const run = vi.fn<AiRunFn>(async () => {
+      throw new Error("gateway timeout");
+    });
+    await expect(
+      llmDecide(makeEnv(run), "ok", { q0: { type: "noul", instructions: "ok?" } }),
+    ).rejects.toThrow("gateway timeout");
   });
 });
