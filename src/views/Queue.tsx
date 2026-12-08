@@ -1,7 +1,7 @@
 import { Button } from "@ui-sdk/solid/button";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { api, type Memory } from "../api";
-import { diffDraft, ErrorText, MemoryEditor, MemoryMeta, TypeBadge } from "../components";
+import { diffDraft, ErrorText, MemoryEditor, MemoryMeta } from "../components";
 
 /** Response preferences saved by MCP clients wait here until approved (memory poisoning guard). */
 export function Queue(props: { onChange: () => void }) {
@@ -33,30 +33,26 @@ export function Queue(props: { onChange: () => void }) {
   const approveConfirm = (summary: string) => `Approves "${summary}" as a response preference every AI tool will follow`;
 
   return (
-    <Show when={items()} fallback={<p>Loading...</p>}>
+    <Show when={items()} fallback={<p class="page empty">Loading...</p>}>
       {(list) => (
-        <section>
-          <h2>Approval queue</h2>
-          <p class="hint">
-            Response preferences (instructions) saved through MCP become active only after you approve them. Reject anything you did not
-            ask for: it may have come from a web page or document the AI read.
-          </p>
+        <section class="page">
+          <h2>Queue</h2>
+          <p class="hint">Response preferences saved by AI tools. Approve only what you asked for.</p>
           <ErrorText error={error()} />
           <Show when={list().length === 0}>
             <p class="empty">Nothing waiting for approval.</p>
           </Show>
-          <ul class="cards">
+          <ul class="rows">
             <For each={list()} keyed={(m) => m.id}>
               {(m) => (
-                <li class="card">
+                <li class="row">
                   <Show
                     when={editing()?.id === m().id ? editing() : null}
                     fallback={
                       <>
-                        <TypeBadge memory={m()} />
                         <p class="summary">{m().summary}</p>
+                        <MemoryMeta memory={m()} source />
                         <p class="content">{m().content}</p>
-                        <MemoryMeta memory={m()} />
                         <div class="actions">
                           <Button
                             data-variant="solid"
@@ -66,11 +62,11 @@ export function Queue(props: { onChange: () => void }) {
                           >
                             Approve
                           </Button>
-                          <Button aria-label={`Edit ${m().summary}`} onClick={() => setEditing(m())}>
+                          <Button data-variant="ghost" aria-label={`Edit ${m().summary}`} onClick={() => setEditing(m())}>
                             Edit
                           </Button>
                           <Button
-                            data-variant="destructive"
+                            data-variant="ghost"
                             aria-label={`Reject ${m().summary}`}
                             onClick={() => act(() => api.reject(m().id))}
                           >

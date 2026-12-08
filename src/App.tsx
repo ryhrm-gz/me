@@ -2,23 +2,25 @@ import { Button } from "@ui-sdk/solid/button";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/solid/tabs";
 import { createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import { api } from "./api";
-import { Add } from "./views/Add";
 import { Connections } from "./views/Connections";
 import { Memories } from "./views/Memories";
 import { Profile } from "./views/Profile";
 import { Queue } from "./views/Queue";
+import { Tools } from "./views/Tools";
 
 type State = { status: "loading" } | { status: "signed-out" } | { status: "signed-in"; userId: string };
 
-const TABS = ["queue", "memories", "add", "profile", "connections"] as const;
+const TABS = ["memories", "queue", "tools", "profile", "connections"] as const;
 type Tab = (typeof TABS)[number];
 const TAB_LABELS: Record<Tab, string> = {
-  queue: "Approval queue",
   memories: "Memories",
-  add: "Add",
+  queue: "Queue",
+  tools: "Tools",
   profile: "Profile",
   connections: "Connections",
 };
+
+const NARROW = "(max-width: 720px)";
 
 const isTab = (value: string | null): value is Tab => (TABS as readonly (string | null)[]).includes(value);
 const tabFromHash = (): Tab => {
@@ -30,6 +32,7 @@ export default function App() {
   const [state, setState] = createSignal<State>({ status: "loading" });
   const [tab, setTab] = createSignal<Tab>(tabFromHash());
   const [pending, setPending] = createSignal(0);
+  const [narrow, setNarrow] = createSignal(false);
 
   const refreshPending = () => {
     api
@@ -54,6 +57,16 @@ export default function App() {
     return () => removeEventListener("hashchange", onHash);
   });
 
+  // The tab list is a column beside the content on wide screens and a row above it on phones; arrow keys follow it
+  onSettled(() => {
+    const query = typeof matchMedia === "function" ? matchMedia(NARROW) : null;
+    if (!query) return;
+    const update = () => setNarrow(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  });
+
   const selectTab = (next: string | null) => {
     if (!isTab(next)) return;
     setTab(next);
@@ -74,9 +87,9 @@ export default function App() {
         </main>
       </Match>
       <Match when={state().status === "signed-in"}>
-        <Tabs class="app" activation="manual" value={tab()} onValueChange={selectTab}>
-          <header>
-            <h1>me</h1>
+        <Tabs class="app" activation="manual" orientation={narrow() ? "horizontal" : "vertical"} value={tab()} onValueChange={selectTab}>
+          <header class="sidebar">
+            <h1 class="brand">me</h1>
             <TabsList aria-label="Sections">
               <For each={TABS}>
                 {(t) => (
@@ -93,18 +106,20 @@ export default function App() {
               </For>
             </TabsList>
             <form method="post" action="/auth/admin/logout">
-              <Button type="submit">Sign out</Button>
+              <Button type="submit" data-variant="ghost">
+                Sign out
+              </Button>
             </form>
           </header>
           <main>
-            <TabsPanel value="queue">
-              <Queue onChange={refreshPending} />
-            </TabsPanel>
             <TabsPanel value="memories">
               <Memories />
             </TabsPanel>
-            <TabsPanel value="add">
-              <Add onChange={refreshPending} />
+            <TabsPanel value="queue">
+              <Queue onChange={refreshPending} />
+            </TabsPanel>
+            <TabsPanel value="tools">
+              <Tools onChange={refreshPending} />
             </TabsPanel>
             <TabsPanel value="profile">
               <Profile />

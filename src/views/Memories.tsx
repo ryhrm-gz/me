@@ -1,21 +1,14 @@
 import { Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger } from "@ui-sdk/solid/accordion";
 import { Button } from "@ui-sdk/solid/button";
 import { Field, FieldLabel } from "@ui-sdk/solid/field";
+import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Select, SelectContent, SelectTrigger, SelectValue } from "@ui-sdk/solid/select";
 import { createSignal, flush, For, onSettled, Show } from "solid-js";
 import { api, MEMORY_STATUSES, MEMORY_TYPES, type Memory } from "../api";
-import {
-  ConfirmDialog,
-  createConfirmDialog,
-  diffDraft,
-  ErrorText,
-  MemoryEditor,
-  MemoryMeta,
-  TypeBadge,
-} from "../components";
+import { ConfirmDialog, createConfirmDialog, diffDraft, ErrorText, MemoryEditor, MemoryMeta, PinIcon } from "../components";
 
 const ALL = "all";
-const TYPE_ITEMS = [{ value: ALL, label: "All types" }, ...MEMORY_TYPES.map((t) => ({ value: t, label: t }))];
+const TYPE_ITEMS = [{ value: ALL, label: "All" }, ...MEMORY_TYPES.map((t) => ({ value: t, label: t }))];
 const STATUS_ITEMS = [{ value: ALL, label: "All statuses" }, ...MEMORY_STATUSES.map((s) => ({ value: s, label: s }))];
 
 export function Memories() {
@@ -53,20 +46,15 @@ export function Memories() {
   };
 
   return (
-    <section>
+    <section class="page">
       <h2>Memories</h2>
       <div class="filters">
+        <SegmentedControl class="chips" aria-label="Type" value={type()} onValueChange={filter(setType)}>
+          <SegmentedControlIndicator />
+          <For each={TYPE_ITEMS}>{(item) => <SegmentedControlItem value={item.value}>{item.label}</SegmentedControlItem>}</For>
+        </SegmentedControl>
         <Field>
-          <FieldLabel>Type</FieldLabel>
-          <Select items={TYPE_ITEMS} value={type()} onValueChange={filter(setType)}>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent />
-          </Select>
-        </Field>
-        <Field>
-          <FieldLabel>Status</FieldLabel>
+          <FieldLabel class="sr-only">Status</FieldLabel>
           <Select items={STATUS_ITEMS} value={status()} onValueChange={filter(setStatus)}>
             <SelectTrigger>
               <SelectValue />
@@ -80,7 +68,7 @@ export function Memories() {
         <p class="empty">No memories.</p>
       </Show>
       <Accordion
-        class="cards"
+        class="rows"
         aria-label="Memory list"
         collapsible
         value={selected() ? [selected()!] : []}
@@ -88,24 +76,29 @@ export function Memories() {
       >
         <For each={items()} keyed={(m) => m.id}>
           {(m) => (
-            <AccordionItem value={m().id} class="card">
+            <AccordionItem value={m().id}>
               <AccordionHeader>
                 <AccordionTrigger>
-                  <TypeBadge memory={m()} /> <span class="summary">{m().summary}</span>
+                  <span class="summary">{m().summary}</span>
+                  <Show when={m().pinned}>
+                    <PinIcon />
+                  </Show>
                 </AccordionTrigger>
               </AccordionHeader>
               <MemoryMeta memory={m()} />
               <AccordionPanel>
-                <MemoryDetail id={m().id} confirm={confirm} onClose={() => setSelected(null)} onChange={() => void load(false)} />
+                <MemoryDetail id={m().id} confirm={confirm} onChange={() => void load(false)} />
               </AccordionPanel>
             </AccordionItem>
           )}
         </For>
       </Accordion>
       <Show when={cursor()}>
-        <Button onClick={() => load(true)}>
-          Load more
-        </Button>
+        <div class="more">
+          <Button data-variant="ghost" onClick={() => load(true)}>
+            Load more
+          </Button>
+        </div>
       </Show>
       <ConfirmDialog confirm={confirm} />
     </section>
@@ -115,7 +108,6 @@ export function Memories() {
 function MemoryDetail(props: {
   id: string;
   confirm: ReturnType<typeof createConfirmDialog>;
-  onClose: () => void;
   onChange: () => void;
 }) {
   const [data, setData] = createSignal<{ memory: Memory; history: Memory[] } | null>(null);
@@ -150,7 +142,7 @@ function MemoryDetail(props: {
   return (
     <Show when={data()} fallback={<ErrorText error={error()} />}>
       {(d) => (
-        <div>
+        <div class="detail">
           <Show
             when={editing()}
             fallback={
@@ -162,12 +154,15 @@ function MemoryDetail(props: {
                   </ul>
                 </Show>
                 <p class="meta">
-                  <code>{d().memory.id}</code>
+                  <span class="mono">{d().memory.id}</span>
+                  <span>via {d().memory.source}</span>
                 </p>
                 <ErrorText error={error()} />
                 <div class="actions">
-                  <Button onClick={() => setEditing(true)}>Edit</Button>
-                  <Button onClick={() => act(() => api.update(d().memory.id, { pinned: !d().memory.pinned }))}>
+                  <Button data-variant="ghost" onClick={() => setEditing(true)}>
+                    Edit
+                  </Button>
+                  <Button data-variant="ghost" onClick={() => act(() => api.update(d().memory.id, { pinned: !d().memory.pinned }))}>
                     {d().memory.pinned ? "Unpin" : "Pin"}
                   </Button>
                   <Show when={d().memory.status === "pending"}>
@@ -180,11 +175,10 @@ function MemoryDetail(props: {
                     </Button>
                   </Show>
                   <Show when={d().memory.status !== "deleted"}>
-                    <Button data-variant="destructive" onClick={() => remove(d().memory)}>
+                    <Button class="end" data-variant="ghost" onClick={() => remove(d().memory)}>
                       Delete
                     </Button>
                   </Show>
-                  <Button onClick={() => props.onClose()}>Close</Button>
                 </div>
               </>
             }
@@ -209,12 +203,13 @@ function MemoryDetail(props: {
           </Show>
           <Show when={d().history.length > 1}>
             <div class="history">
-              <h4>History</h4>
+              <h3>History</h3>
               <ol>
                 <For each={d().history}>
                   {(h) => (
                     <li class={{ current: h.id === d().memory.id }}>
-                      <TypeBadge memory={h} /> {h.summary} <span class="meta">({h.created_at})</span>
+                      <time>{h.created_at}</time>
+                      <span>{h.summary}</span>
                     </li>
                   )}
                 </For>

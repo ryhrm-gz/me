@@ -15,29 +15,28 @@ import { Textarea } from "@ui-sdk/solid/textarea";
 import { createSignal, Show } from "solid-js";
 import type { Memory } from "./api";
 
-export function TypeBadge(props: { memory: Pick<Memory, "type" | "status"> }) {
+export function MemoryMeta(props: { memory: Memory; source?: boolean }) {
   return (
-    <span class="badges">
-      <span class={["badge", `type-${props.memory.type}`]}>{props.memory.type}</span>
+    <p class="meta">
+      <span>{props.memory.type}</span>
       <Show when={props.memory.status !== "active"}>
-        {" "}
-        <span class={["badge", `status-${props.memory.status}`]}>{props.memory.status}</span>
+        <span>{props.memory.status}</span>
       </Show>
-    </span>
+      <Show when={props.memory.topic_key}>{(key) => <span class="mono">{key()}</span>}</Show>
+      <Show when={props.memory.event_at}>{(at) => <span>{at()}</span>}</Show>
+      <span>{props.memory.updated_at}</span>
+      <Show when={props.source}>
+        <span>via {props.memory.source}</span>
+      </Show>
+    </p>
   );
 }
 
-export function MemoryMeta(props: { memory: Memory }) {
+export function PinIcon() {
   return (
-    <div class="meta">
-      <Show when={props.memory.topic_key}>{(key) => <code>{key()}</code>}</Show>
-      <Show when={props.memory.event_at}>{(at) => <span>📅 {at()}</span>}</Show>
-      <Show when={props.memory.pinned}>
-        <span>📌 pinned</span>
-      </Show>
-      <span>updated {props.memory.updated_at}</span>
-      <span>from {props.memory.source}</span>
-    </div>
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" role="img" aria-label="Pinned">
+      <path d="M12 17v5M9 10.76V4h6v6.76l3 3.24v2H6v-2z" />
+    </svg>
   );
 }
 
@@ -126,7 +125,7 @@ export function MemoryEditor(props: {
         <Button data-variant="solid" data-agent-confirm={props.confirmSave?.(summary())} onClick={save}>
           {props.saveLabel ?? "Save"}
         </Button>
-        <Button disabled={busy()} onClick={() => props.onCancel()}>
+        <Button data-variant="ghost" disabled={busy()} onClick={() => props.onCancel()}>
           Cancel
         </Button>
       </div>

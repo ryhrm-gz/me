@@ -48,55 +48,47 @@ export function Connections() {
   };
 
   return (
-    <section>
-      <h2>MCP connections</h2>
-      <p class="hint">
-        Add <code>{location.origin}/mcp</code> as a remote MCP server in your AI tool. Clients that were granted access are listed below.
+    <section class="page">
+      <h2>Connections</h2>
+      <p class="endpoint">
+        MCP server <code>{location.origin}/mcp</code>
       </p>
       <ErrorText error={error()} />
       <Show when={grants()}>
         {(list) => (
           <Show when={list().length > 0} fallback={<p class="empty">No connected clients.</p>}>
-            <table>
-              <thead>
-                <tr>
-                  <th>Client</th>
-                  <th>Scopes</th>
-                  <th>Connected</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                <For each={list()} keyed={(g) => g.id}>
-                  {(g) => (
-                    <tr>
-                      <td>
-                        {g().clientName ?? "(unnamed)"}
-                        <br />
-                        <code class="small">{g().clientId}</code>
-                      </td>
-                      <td>{g().scope.join(", ")}</td>
-                      <td>{new Date(g().createdAt * 1000).toLocaleString()}</td>
-                      <td>
-                        <Button data-variant="destructive" aria-label={`Revoke ${clientName(g())}`} onClick={() => revoke(g())}>
-                          Revoke
-                        </Button>
-                      </td>
-                    </tr>
-                  )}
-                </For>
-              </tbody>
-            </table>
+            <ul class="rows">
+              <For each={list()} keyed={(g) => g.id}>
+                {(g) => (
+                  <li class="row grant">
+                    <div>
+                      <p class="summary">{g().clientName ?? "(unnamed)"}</p>
+                      <p class="meta">
+                        <span class="mono">{g().clientId}</span>
+                        <span>{g().scope.join(", ")}</span>
+                        <span>{new Date(g().createdAt * 1000).toLocaleString()}</span>
+                      </p>
+                    </div>
+                    <Button data-variant="ghost" aria-label={`Revoke ${clientName(g())}`} onClick={() => revoke(g())}>
+                      Revoke
+                    </Button>
+                  </li>
+                )}
+              </For>
+            </ul>
           </Show>
         )}
       </Show>
 
-      <h2>Maintenance</h2>
-      <p class="hint">Re-embed every active memory, e.g. after changing the embedding model.</p>
-      <Button pendingAnnouncement="Re-embedding" onClick={runReindex}>
-        {(state) => (state.pending ? "Re-embedding..." : "Re-embed all")}
-      </Button>{" "}
-      <span role="status">{reindex() ?? ""}</span>
+      <h3>Maintenance</h3>
+      <div class="run">
+        <Button pendingAnnouncement="Re-embedding" onClick={runReindex}>
+          {(state) => (state.pending ? "Re-embedding..." : "Re-embed all")}
+        </Button>
+        <span class="kbd" role="status">
+          {reindex() ?? ""}
+        </span>
+      </div>
       <ConfirmDialog confirm={confirm} />
     </section>
   );
