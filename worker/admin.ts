@@ -1,3 +1,4 @@
+import { toJsonSchema } from "@valibot/to-json-schema";
 import { Hono, type Context } from "hono";
 import * as v from "valibot";
 import type { AppEnv } from "./app";
@@ -5,12 +6,9 @@ import { MEMORY_STATUSES, MEMORY_TYPES } from "./db/schema";
 import { buildProfile } from "./memory/context";
 import { tokyoToday, parseTokyoDateTime } from "./memory/dates";
 import { indexMemories, reindexAll, unindexMemories } from "./memory/embed";
-import { normalizeExtracted, normalizeSummary, TOPIC_KEY_RE } from "./memory/extract";
-import { MAX_REMEMBER_CHARS, remember } from "./memory/remember";
+import { normalizeSummary, TOPIC_KEY_RE } from "./memory/extract";
 import {
-  ADMIN_SOURCE,
   approveMemory,
-  createMemoryDirect,
   forgetMemory,
   getHistory,
   getMemory,
@@ -20,6 +18,7 @@ import {
   updateMemory,
   type MemoryPatch,
 } from "./memory/store";
+import { READ_SCOPE, TOOLS, WRITE_SCOPE } from "./tools";
 
 // Mounted under /api behind the session check in app.ts
 export const adminApi = new Hono<AppEnv>();
@@ -65,39 +64,6 @@ adminApi.get("/memories/:id", async (c) => {
   if (!memory) return c.json({ error: "not_found" }, 404);
   const history = await getHistory(c.env, memory.id);
   return c.json({ memory: toView(memory), history: history.map(toView) });
-});
-
-// Manual entry, stored exactly as typed (no LLM) and active immediately
-adminApi.post("/memories", async (c) => {
-  const input = await body(
-    c,
-    v.object({
-      type: v.picklist(MEMORY_TYPES),
-      topic_key: v.optional(TopicKey, null),
-      summary: Summary,
-      content: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(5000)), ""),
-      search_queries: v.optional(Queries, []),
-      event_at: v.optional(EventAt, null),
-    }),
-  );
-  if (input instanceof Response) return input;
-  const item = normalizeExtracted(input);
-  if (!item) return c.json({ error: "invalid_request" }, 400);
-  try {
-    const result = await createMemoryDirect(c.env, item);
-    c.executionCtx.waitUntil(syncIndex(c.env, result.saved, result.supersededIds));
-    return c.json({ saved: result.saved.map(toView), changes: result.changes });
-  } catch (e) {
-    if (isUniqueViolation(e)) return c.json({ error: "conflict", message: "Another active memory uses this topic key" }, 409);
-    throw e;
-  }
-});
-
-// Free text through the full pipeline (extract → verify → store), active immediately
-adminApi.post("/remember", async (c) => {
-  const input = await body(c, v.object({ content: Text(MAX_REMEMBER_CHARS) }));
-  if (input instanceof Response) return input;
-  return c.json(await remember(c.env, c.executionCtx, input.content, ADMIN_SOURCE));
 });
 
 adminApi.patch("/memories/:id", async (c) => {
@@ -167,6 +133,40 @@ adminApi.delete("/memories/:id", async (c) => {
 adminApi.get("/profile", async (c) => c.json({ markdown: await buildProfile(c.env), today: tokyoToday() }));
 
 adminApi.post("/reindex", async (c) => c.json({ count: await reindexAll(c.env) }));
+
+// --- MCP tools, run as the admin UI's own client ---
+
+// Not the "admin" source: memories saved through the tool runner behave as from any MCP client (preferences wait for approval)
+export const TOOL_RUNNER_CLIENT = "admin-ui";
+
+adminApi.get("/tools", (c) =>
+  c.json({
+    items: TOOLS.map((t) => ({
+      name: t.name,
+      description: t.description,
+      write: t.write,
+      destructive: t.annotations?.destructiveHint === true,
+      input: t.input ? toJsonSchema(t.input) : null,
+    })),
+  }),
+);
+
+adminApi.post("/tools/:name", async (c) => {
+  const tool = TOOLS.find((t) => t.name === c.req.param("name"));
+  if (!tool) return c.json({ error: "not_found" }, 404);
+  const input = await body(c, v.object({ arguments: v.optional(v.record(v.string(), v.unknown()), {}) }));
+  if (input instanceof Response) return input;
+  let args: unknown = {};
+  if (tool.input) {
+    const parsed = v.safeParse(tool.input, input.arguments);
+    if (!parsed.success) {
+      return c.json({ error: "invalid_arguments", message: parsed.issues.map((i) => `${v.getDotPath(i) ?? "arguments"}: ${i.message}`).join("\n") }, 400);
+    }
+    args = parsed.output;
+  }
+  const scopes = [READ_SCOPE, WRITE_SCOPE];
+  return c.json(await tool.call(args, { env: c.env, ctx: c.executionCtx, clientId: TOOL_RUNNER_CLIENT, scopes }));
+});
 
 // --- MCP connections (OAuth grants) ---
 
