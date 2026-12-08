@@ -31,15 +31,19 @@ export function Profile() {
   };
 
   return (
-    <section>
+    <section class="page">
       <h2>Profile</h2>
-      <p class="hint">The same text MCP clients get from get_context. Paste it into custom instructions of tools without MCP.</p>
+      <p class="hint">Same as get_context, for tools without MCP.</p>
       <ErrorText error={error()} />
       <Show when={markdown() !== null}>
-        <Button data-variant="solid" onClick={copy}>
-          Copy profile.md
-        </Button>{" "}
-        <span role="status">{copied() ? "Copied" : ""}</span>
+        <div class="run">
+          <Button data-variant="solid" onClick={copy}>
+            Copy profile.md
+          </Button>
+          <span class="kbd" role="status">
+            {copied() ? "Copied" : ""}
+          </span>
+        </div>
         <pre class="profile">{markdown()}</pre>
       </Show>
     </section>

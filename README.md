@@ -3,7 +3,7 @@
 A personal memory MCP server on Cloudflare Workers. AI tools (Claude, ChatGPT, Cursor, ...) read and write what they should know about you (work, tools, hobbies, how you like answers) through MCP, so you don't have to explain yourself to every tool. Only the owner's GitHub account can sign in. See [docs/design.md](docs/design.md) for the design.
 
 - MCP tools: `get_context`, `recall`, `list`, `remember`, `forget` (`remember`/`forget` need the `memory:write` scope), plus resource `me://profile`
-- Admin UI at `/`: approval queue, memory list with history, manual entry, profile.md, MCP connections
+- Admin UI at `/`: memory list with history, approval queue, an MCP tool runner, profile.md, MCP connections. Light and dark follow the system setting
 
 ## Cloudflare setup (once)
 
@@ -45,7 +45,7 @@ After deploying this version, existing MCP connections must reconnect once (toke
 
 - Add `https://<your-worker>/mcp` as a remote MCP server
 - Add a line to each tool's custom instructions, e.g. "For questions about me, call get_context of `me` first. Call remember when you learn something new about me."
-- Seed data: ask each AI "write down everything you remember about me" and paste the result into Admin → Add → Free text
+- Seed data: ask each AI "write down everything you remember about me" and paste the result into Admin → Tools → remember (response preferences in it wait in the approval queue)
 - Response preferences (`instruction`) saved over MCP stay pending until you approve them in the admin UI
 
 ## Data and privacy

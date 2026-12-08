@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { adminApi } from "../worker/admin";
+import { adminApi, TOOL_RUNNER_CLIENT } from "../worker/admin";
 import type { AppEnv } from "../worker/app";
 import { parseTokyoDateTime } from "../worker/memory/dates";
 import { EMBEDDING_MODEL } from "../worker/memory/embed";
@@ -111,32 +111,6 @@ const invalidDates = [
 ];
 
 describe("adminApi event_at validation", () => {
-  it.each(invalidDates)("rejects invalid event_at on POST /memories: %s", async (event_at) => {
-    const h = createHarness();
-    const res = await h.json("/memories", "POST", { type: "event", summary: "test event", event_at });
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string; issues?: { event_at?: string[] } };
-    expect(body.error).toBe("invalid_request");
-    expect(body.issues?.event_at?.length).toBeGreaterThan(0);
-  });
-
-  it.each([
-    ["2024-02-29", "2024-02-29"],
-    [" 2026-12-05 ", "2026-12-05"],
-    ["2026-12-05T09:30", "2026-12-05 09:30"],
-    ["2026-12-05 09:30", "2026-12-05 09:30"],
-    [null, null],
-  ] as const)("accepts and trims valid event_at on POST /memories: %s", async (event_at, expectedView) => {
-    const h = createHarness();
-    const res = await h.json("/memories", "POST", { type: "event", summary: "test event", event_at });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { saved: MemoryView[] };
-    expect(body.saved[0]?.event_at).toBe(expectedView);
-    const stored = await getMemory(h.env, body.saved[0]!.id);
-    expect(stored?.eventAt).toBe(expectedView ? parseTokyoDateTime(expectedView) : null);
-    await h.drain();
-  });
-
   it.each(invalidDates)("rejects invalid event_at on PATCH /memories/:id: %s", async (event_at) => {
     const h = createHarness();
     const res = await h.json("/memories/m1", "PATCH", { event_at });
@@ -209,163 +183,8 @@ describe("adminApi GET /memories and GET /memories/:id", () => {
   });
 });
 
-describe("adminApi POST /memories", () => {
-  it("normalizes inputs, activates instructions immediately, supersedes old versions, and syncs Vectorize", async () => {
-    const h = createHarness();
-
-    const firstRes = await h.json("/memories", "POST", {
-      type: "fact",
-      topic_key: "  TOOLS.Editor  ",
-      summary: "エディタは\nZed",
-      search_queries: ["エディタ", "エディタ", "  tool  "],
-    });
-    expect(firstRes.status).toBe(200);
-    const firstBody = (await firstRes.json()) as { saved: MemoryView[]; changes: string[] };
-    expect(firstBody.saved[0]).toMatchObject({
-      type: "fact",
-      topic_key: "tools.editor",
-      summary: "エディタは Zed",
-      content: "エディタは Zed",
-      status: "active",
-      search_queries: ["エディタ", "tool"],
-    });
-    expect(firstBody.changes).toEqual([]);
-    await h.drain();
-    expect(h.upsert).toHaveBeenCalledTimes(1);
-    expect((await getMemory(h.env, firstBody.saved[0]!.id))?.embeddingModel).toBe(EMBEDDING_MODEL);
-
-    // Instruction from admin is active immediately and supersedes previous active fact
-    const secondRes = await h.json("/memories", "POST", {
-      type: "instruction",
-      topic_key: "tools.editor",
-      summary: "Zed の設定で答える",
-      content: "Zed のプラグイン構成で説明する",
-      event_at: "2026-12-01", // dropped on non-event
-    });
-    expect(secondRes.status).toBe(200);
-    const secondBody = (await secondRes.json()) as { saved: MemoryView[]; changes: string[] };
-    expect(secondBody.saved[0]).toMatchObject({
-      type: "instruction",
-      status: "active",
-      event_at: null,
-    });
-    expect(secondBody.changes).toEqual(["tools.editor: エディタは Zed → Zed の設定で答える"]);
-    await h.drain();
-    expect(h.upsert).toHaveBeenCalledTimes(2);
-    expect(h.deleteByIds).toHaveBeenCalledWith([firstBody.saved[0]!.id]);
-
-    // Task drops topic_key and skips Vectorize upsert
-    const taskRes = await h.json("/memories", "POST", {
-      type: "task",
-      topic_key: "work.todo",
-      summary: "テストを書く",
-    });
-    expect(taskRes.status).toBe(200);
-    expect(((await taskRes.json()) as { saved: MemoryView[] }).saved[0]!.topic_key).toBeNull();
-    await h.drain();
-    expect(h.upsert).toHaveBeenCalledTimes(2);
-  });
-
-  it("validates payloads and returns structured issues", async () => {
-    const h = createHarness();
-
-    const malformed = await h.req("/memories", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{bad",
-    });
-    expect(malformed.status).toBe(400);
-
-    const invalidCases: Record<string, unknown>[] = [
-      { type: "unknown", summary: "x" },
-      { type: "fact", topic_key: "Bad Key", summary: "x" },
-      { type: "fact", summary: "   " },
-      { type: "fact", summary: "a".repeat(501) },
-      { type: "fact", summary: "ok", content: "b".repeat(5001) },
-      { type: "fact", summary: "ok", search_queries: ["1", "2", "3", "4", "5", "6"] },
-    ];
-    for (const payload of invalidCases) {
-      const res = await h.json("/memories", "POST", payload);
-      expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string; issues?: Record<string, unknown> };
-      expect(body.error).toBe("invalid_request");
-      expect(body.issues).toBeDefined();
-    }
-  });
-
-  it("maps batch unique constraint violations to 409 conflict and propagates unexpected DB errors", async () => {
-    const h = createHarness();
-    const conflictDb = Object.assign(Object.create(h.db), {
-      batch: async () => {
-        throw new Error("UNIQUE constraint failed: memories.topic_key");
-      },
-    }) as D1Database;
-
-    const conflictRes = await h.json(
-      "/memories",
-      "POST",
-      { type: "fact", topic_key: "tools.editor", summary: "Zed" },
-      { ...h.env, DB: conflictDb },
-    );
-    expect(conflictRes.status).toBe(409);
-    expect(await conflictRes.json()).toEqual({ error: "conflict", message: "Another active memory uses this topic key" });
-
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const brokenDb = Object.assign(Object.create(h.db), {
-      batch: async () => {
-        throw new Error("disk full");
-      },
-    }) as D1Database;
-    const errRes = await h.json(
-      "/memories",
-      "POST",
-      { type: "fact", topic_key: "tools.editor", summary: "Zed" },
-      { ...h.env, DB: brokenDb },
-    );
-    expect(errRes.status).toBe(500);
-  });
-});
-
-describe("adminApi POST /remember", () => {
-  it("runs remember pipeline as admin, activates instructions immediately, and deduplicates repeats", async () => {
-    const h = createHarness({
-      aiRun: async (_model, input) => {
-        if (typeof input === "object" && input !== null && "text" in input) {
-          return { data: [[0.1, 0.2]] };
-        }
-        const { messages } = input as { messages: { role: string; content: string }[] };
-        const payload = JSON.parse(messages[1]!.content);
-        if ("candidates" in payload) {
-          return { response: { results: [{ index: 0, verdict: "pass", reason: "ok", fixed: null }] } };
-        }
-        return {
-          response: {
-            memories: [sampleExtracted({ type: "instruction", topic_key: "pref.lang", summary: "日本語で答える", content: "日本語で答える" })],
-          },
-        };
-      },
-    });
-
-    const res1 = await h.json("/remember", "POST", { content: "日本語で答えてください" });
-    expect(res1.status).toBe(200);
-    const body1 = (await res1.json()) as { saved: MemoryView[]; changes: string[]; already_remembered?: boolean };
-    expect(body1.saved).toHaveLength(1);
-    expect(body1.saved[0]!.source).toBe(ADMIN_SOURCE);
-    expect(body1.saved[0]!.status).toBe("active");
-    await h.drain();
-    expect(h.aiRun).toHaveBeenCalledTimes(3); // extract + verify + embed
-
-    const res2 = await h.json("/remember", "POST", { content: "  日本語で答えてください  " });
-    expect(res2.status).toBe(200);
-    expect(await res2.json()).toEqual({ saved: [], changes: [], already_remembered: true });
-    expect(h.aiRun).toHaveBeenCalledTimes(3); // no extra AI calls
-
-    for (const bad of [{}, { content: "   " }, { content: "x".repeat(MAX_REMEMBER_CHARS + 1) }]) {
-      expect((await h.json("/remember", "POST", bad)).status).toBe(400);
-    }
-  });
-
-  it("allows re-remembering the same text after deleting the memory via DELETE /memories/:id", async () => {
+describe("adminApi DELETE /memories/:id", () => {
+  it("allows remembering the same text again through the tool runner after DELETE /memories/:id", async () => {
     const h = createHarness({
       aiRun: async (_model, input) => {
         if (typeof input === "object" && input !== null && "text" in input) {
@@ -384,9 +203,14 @@ describe("adminApi POST /remember", () => {
       },
     });
 
-    const res1 = await h.json("/remember", "POST", { content: "エディタは Zed を使っている" });
-    expect(res1.status).toBe(200);
-    const body1 = (await res1.json()) as { saved: MemoryView[]; already_remembered?: boolean };
+    const rememberViaTool = async () => {
+      const res = await h.json("/tools/remember", "POST", { arguments: { content: "エディタは Zed を使っている" } });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { content: { text: string }[] };
+      return JSON.parse(body.content[0]!.text) as { saved: MemoryView[]; already_remembered?: boolean };
+    };
+
+    const body1 = await rememberViaTool();
     expect(body1.saved).toHaveLength(1);
     const m1 = body1.saved[0]!;
     expect(m1.status).toBe("active");
@@ -399,9 +223,7 @@ describe("adminApi POST /remember", () => {
     await h.drain();
     expect(h.deleteByIds).toHaveBeenCalledWith([m1.id]);
 
-    const res2 = await h.json("/remember", "POST", { content: "エディタは Zed を使っている" });
-    expect(res2.status).toBe(200);
-    const body2 = (await res2.json()) as { saved: MemoryView[]; already_remembered?: boolean };
+    const body2 = await rememberViaTool();
     expect(body2.already_remembered).toBeUndefined();
     expect(body2.saved).toHaveLength(1);
     const m2 = body2.saved[0]!;
@@ -704,9 +526,86 @@ describe("adminApi approve, reject, delete, profile, reindex, grants, and syncIn
       },
     });
 
-    const res = await h.json("/memories", "POST", { type: "fact", topic_key: "tools.editor", summary: "Zed" });
+    const m = (await storeExtracted(h.env, [sampleExtracted()], { source: ADMIN_SOURCE, sourceMessageIds: [] })).saved[0]!;
+    const res = await h.json(`/memories/${m.id}`, "PATCH", { content: "Zed をメインで使っている" });
     expect(res.status).toBe(200);
     await expect(h.drain()).resolves.toBeDefined();
     expect(errSpy).toHaveBeenCalledWith("vector index sync failed", "RangeError");
+  });
+});
+
+describe("adminApi MCP tool runner", () => {
+  type ToolResponse = { content: { type: string; text: string }[]; isError?: boolean };
+  const textOf = (body: ToolResponse) => body.content.map((c) => c.text).join("");
+
+  it("lists every MCP tool with its JSON Schema, write flag and destructive hint", async () => {
+    const h = createHarness();
+    const res = await h.req("/tools");
+    expect(res.status).toBe(200);
+    const { items } = (await res.json()) as {
+      items: { name: string; write: boolean; destructive: boolean; input: { properties: Record<string, { type?: string; enum?: string[] }>; required?: string[] } | null }[];
+    };
+    expect(items.map((t) => t.name).sort()).toEqual(["forget", "get_context", "list", "recall", "remember", "whoami"]);
+    const byName = Object.fromEntries(items.map((t) => [t.name, t]));
+    expect(byName.get_context!.input).toBeNull();
+    expect(byName.recall!.input?.required).toEqual(["query"]);
+    expect(byName.recall!.input?.properties.limit?.type).toBe("integer");
+    expect(byName.list!.input?.properties.type?.enum).toEqual(["fact", "event", "instruction", "task"]);
+    expect(byName.remember).toMatchObject({ write: true, destructive: false });
+    expect(byName.forget).toMatchObject({ write: true, destructive: true });
+  });
+
+  it("runs read tools as the admin UI client with every scope", async () => {
+    const h = createHarness();
+    const m = (await storeExtracted(h.env, [sampleExtracted({ summary: "F1" })], { source: ADMIN_SOURCE, sourceMessageIds: [] })).saved[0]!;
+
+    const whoami = (await (await h.json("/tools/whoami", "POST", {})).json()) as ToolResponse;
+    expect(JSON.parse(textOf(whoami))).toEqual({ clientId: TOOL_RUNNER_CLIENT, scopes: ["memory:read", "memory:write"] });
+
+    const list = (await (await h.json("/tools/list", "POST", { arguments: { limit: 5 } })).json()) as ToolResponse;
+    expect(list.isError).toBeUndefined();
+    expect((JSON.parse(textOf(list)) as { items: { id: string }[] }).items.map((i) => i.id)).toEqual([m.id]);
+  });
+
+  it("returns tool errors in the result and rejects invalid arguments or unknown tools", async () => {
+    const h = createHarness();
+
+    const missing = (await (await h.json("/tools/forget", "POST", { arguments: { id: "nope" } })).json()) as ToolResponse;
+    expect(missing).toEqual({ content: [{ type: "text", text: "No memory with id nope" }], isError: true });
+
+    const bad = await h.json("/tools/recall", "POST", { arguments: { query: "", limit: 99 } });
+    expect(bad.status).toBe(400);
+    const body = (await bad.json()) as { error: string; message: string };
+    expect(body.error).toBe("invalid_arguments");
+    expect(body.message).toContain("query");
+    expect(body.message).toContain("limit");
+
+    expect((await h.json("/tools/list", "POST", { arguments: { type: "bogus" } })).status).toBe(400);
+    expect((await h.json("/tools/list", "POST", { arguments: "x" })).status).toBe(400);
+    expect((await h.json("/tools/nope", "POST", {})).status).toBe(404);
+  });
+
+  it("forgets a memory and saves remembered preferences as pending, like any MCP client", async () => {
+    const h = createHarness({
+      aiRun: async (_model, input) => {
+        if (typeof input === "object" && input !== null && "text" in input) return { data: [[0.1, 0.2]] };
+        const { messages } = input as { messages: { role: string; content: string }[] };
+        const payload = JSON.parse(messages[1]!.content);
+        if ("candidates" in payload) return { response: { results: [{ index: 0, verdict: "pass", reason: "ok", fixed: null }] } };
+        return { response: { memories: [sampleExtracted({ type: "instruction", topic_key: "pref.lang", summary: "英語で答える", content: "英語で答える" })] } };
+      },
+    });
+
+    const remembered = (await (await h.json("/tools/remember", "POST", { arguments: { content: "英語で答えて" } })).json()) as ToolResponse;
+    const saved = JSON.parse(textOf(remembered)) as { saved: MemoryView[]; note?: string };
+    expect(saved.saved[0]).toMatchObject({ source: TOOL_RUNNER_CLIENT, status: "pending" });
+    expect(saved.note).toContain("pending");
+    await h.drain();
+
+    const forgot = (await (await h.json("/tools/forget", "POST", { arguments: { id: saved.saved[0]!.id } })).json()) as ToolResponse;
+    expect(textOf(forgot)).toBe(`Forgot ${saved.saved[0]!.id}`);
+    expect((await getMemory(h.env, saved.saved[0]!.id))?.status).toBe("deleted");
+    await h.drain();
+    expect(h.deleteByIds).toHaveBeenCalledWith([saved.saved[0]!.id]);
   });
 });

@@ -261,7 +261,7 @@ export async function updateMemory(env: Env, id: string, patch: MemoryPatch): Pr
   return row ?? null;
 }
 
-/** Adds a memory exactly as entered in the admin UI (no LLM), superseding the active row with the same key. */
+/** Adds a memory exactly as given (no LLM) with the admin source, superseding the active row with the same key. */
 export async function createMemoryDirect(env: Env, item: ExtractedMemory): Promise<StoreResult> {
   return storeExtracted(env, [item], { source: ADMIN_SOURCE, sourceMessageIds: [] });
 }
