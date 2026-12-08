@@ -50,8 +50,11 @@ function toArgs(params: Param[], values: Values): Record<string, unknown> {
   const args: Record<string, unknown> = {};
   for (const p of params) {
     const value = values[p.name] ?? "";
-    if (!value.trim() || (p.schema.enum && value === ANY)) continue;
-    args[p.name] = isNumber(p.schema) ? Number(value.trim()) : value;
+    const trimmed = value.trim();
+    if (!trimmed || (p.schema.enum && value === ANY)) continue;
+    // Anything that isn't a finite number goes as typed, so the server's error names what was entered
+    const number = Number(trimmed);
+    args[p.name] = isNumber(p.schema) && Number.isFinite(number) ? number : value;
   }
   return args;
 }
@@ -66,6 +69,14 @@ function formatOutput(result: ToolResult): string {
 }
 
 const formatMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`);
+
+const describeArgs = (args: Record<string, unknown>) =>
+  Object.entries(args)
+    .map(([k, v]) => {
+      const text = String(v);
+      return `${k}: ${text.length > 200 ? `${text.slice(0, 200)}…` : text}`;
+    })
+    .join(", ");
 
 export function Tools(props: { onChange: () => void }) {
   const [tools, setTools] = createSignal<ToolInfo[] | null>(null);
@@ -108,6 +119,9 @@ function ToolRunner(props: { tool: ToolInfo; onChange: () => void }) {
   const params = () => paramsOf(props.tool);
   const [values, setValues] = createSignal<Values>(() => initialValues(props.tool));
   const [run, setRun] = createSignal<Run | null>(null);
+  // busy covers the confirm dialog too, so ⌘ Enter can't start a second run or a second dialog
+  const [busy, setBusy] = createSignal(false);
+  const [running, setRunning] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
   const [error, setError] = createSignal<unknown>(null);
   const confirm = createConfirmDialog();
@@ -120,6 +134,7 @@ function ToolRunner(props: { tool: ToolInfo; onChange: () => void }) {
     setError(null);
     setCopied(false);
     const started = performance.now();
+    setRunning(true);
     try {
       const result = await api.runTool(tool.name, toArgs(params(), values()));
       setRun({ output: formatOutput(result), failed: result.isError === true, ms: Math.round(performance.now() - started) });
@@ -127,24 +142,35 @@ function ToolRunner(props: { tool: ToolInfo; onChange: () => void }) {
     } catch (e) {
       setRun(null);
       setError(e);
+    } finally {
+      setRunning(false);
     }
   };
 
-  // A destructive run asks first; the dialog isn't returned to the Button, so it doesn't sit pending meanwhile
-  const start = () => {
-    if (!props.tool.destructive) return execute();
-    const args = toArgs(params(), values());
-    const detail = Object.entries(args)
-      .map(([k, v]) => `${k}: ${String(v)}`)
-      .join(", ");
-    void confirm({
-      title: `Run ${props.tool.name}?`,
-      description: detail || undefined,
-      confirmLabel: runLabel(),
-      agentConfirm: `Runs ${props.tool.name}${detail ? ` (${detail})` : ""}, which deletes data`,
-    }).then((yes) => {
-      if (yes) void execute();
-    });
+  const start = async () => {
+    if (busy()) return;
+    setBusy(true);
+    try {
+      if (props.tool.destructive) {
+        const detail = describeArgs(toArgs(params(), values()));
+        const yes = await confirm({
+          title: `Run ${props.tool.name}?`,
+          description: detail || undefined,
+          confirmLabel: runLabel(),
+          agentConfirm: `Runs ${props.tool.name}${detail ? ` (${detail})` : ""}, which deletes data`,
+        });
+        if (!yes) return;
+      }
+      await execute();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // A destructive run isn't returned to the Button, so it doesn't sit pending while the dialog waits for an answer
+  const onRun = () => {
+    if (props.tool.destructive) void start();
+    else return start();
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -153,9 +179,16 @@ function ToolRunner(props: { tool: ToolInfo; onChange: () => void }) {
     void start();
   };
 
+  const agentConfirm = () => {
+    if (!props.tool.write || props.tool.destructive) return undefined;
+    const detail = describeArgs(toArgs(params(), values()));
+    return `Runs ${props.tool.name}${detail ? ` (${detail})` : ""}, which saves it as memories about you`;
+  };
+
   const copy = async () => {
     const text = run()?.output;
     if (!text) return;
+    setError(null);
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -196,11 +229,12 @@ function ToolRunner(props: { tool: ToolInfo; onChange: () => void }) {
                   )}
                 </Match>
                 <Match when={isLong(p().schema)}>
-                  <Textarea rows={6} value={values()[p().name] ?? ""} onValueChange={(next) => set(p().name, next)} />
+                  <Textarea rows={6} required={p().required} value={values()[p().name] ?? ""} onValueChange={(next) => set(p().name, next)} />
                 </Match>
                 <Match when={true}>
                   <Input
                     value={values()[p().name] ?? ""}
+                    required={p().required}
                     inputmode={isNumber(p().schema) ? "numeric" : undefined}
                     placeholder={placeholderOf(p().schema)}
                     onValueChange={(next) => set(p().name, next)}
@@ -215,12 +249,10 @@ function ToolRunner(props: { tool: ToolInfo; onChange: () => void }) {
         <Button
           data-variant="solid"
           pendingAnnouncement="Running"
-          data-agent-confirm={
-            props.tool.write && !props.tool.destructive ? `Runs ${props.tool.name}, which saves what you entered as memories about you` : undefined
-          }
-          onClick={start}
+          data-agent-confirm={agentConfirm()}
+          onClick={onRun}
         >
-          {(state) => (state.pending ? "Running..." : runLabel())}
+          {(state) => (state.pending || running() ? "Running..." : runLabel())}
         </Button>
         <span class="kbd desktop-only" aria-hidden="true">
           ⌘ Enter

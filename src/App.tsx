@@ -113,7 +113,7 @@ export default function App() {
           </header>
           <main>
             <TabsPanel value="memories">
-              <Memories />
+              <Memories onChange={refreshPending} />
             </TabsPanel>
             <TabsPanel value="queue">
               <Queue onChange={refreshPending} />

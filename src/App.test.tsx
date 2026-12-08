@@ -160,6 +160,8 @@ test("opening a memory loads its detail, and pinning it saves", async () => {
   expect((await act({ ref: "Pin", action: "press" })).ok).toBe(true);
   await waitFor(() => expect(requests).toContain('PATCH /memories/a {"pinned":true}'));
   await screen.findByRole("button", { name: "Unpin" });
+  // The Queue count is refreshed too, since a change here can approve or delete a pending memory
+  await waitFor(() => expect(requests.filter((r) => r === "GET /memories?status=pending&limit=100")).toHaveLength(2));
 });
 
 test("approving a queued preference needs a person", async () => {
@@ -267,7 +269,7 @@ test("running remember needs a person, and forget also asks in a dialog", async 
     { ref: "remember > Run", action: "press" },
   );
   expect(remember.ok).toBe(false);
-  expect(confirms.at(-1)).toContain("remember");
+  expect(confirms.at(-1)).toContain("content: Always answer in English");
   expect(requests.some((r) => r.startsWith("POST /tools"))).toBe(false);
 
   const forget = await act(
@@ -284,4 +286,29 @@ test("running remember needs a person, and forget also asks in a dialog", async 
   expect((await act({ ref: "Run forget?", action: "press", args: ["Forget"] })).ok).toBe(true);
   await waitFor(() => expect(requests).toContain('POST /tools/forget {"arguments":{"id":"a"}}'));
   await screen.findByText("ran forget");
+});
+
+test("⌘ Enter runs the tool once while it is running, and text in a number field is sent as typed", async () => {
+  let finish = () => {};
+  const fetch = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    if (String(input).includes("/tools/recall")) await new Promise<void>((resolve) => (finish = resolve));
+    return fetch(input, init);
+  });
+  await renderApp("#tools");
+  await screen.findByRole("tablist", { name: "MCP tools" });
+  const filled = await act(
+    { ref: "MCP tools", action: "setValue", args: ["recall"] },
+    { ref: "query", action: "setValue", args: ["editor?"] },
+    { ref: "limit", action: "setValue", args: ["ten"] },
+  );
+  expect(filled.ok, filled.error?.message).toBe(true);
+
+  const input = screen.getByRole("textbox", { name: "query" });
+  fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+  fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+  await screen.findByRole("button", { name: "Running..." });
+  finish();
+  await screen.findByText(/"summary": "Uses Neovim"/);
+  expect(requests.filter((r) => r.startsWith("POST /tools"))).toEqual(['POST /tools/recall {"arguments":{"query":"editor?","limit":"ten"}}']);
 });

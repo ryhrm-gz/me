@@ -53,8 +53,11 @@
 body { margin: 0; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
 code, .mono { font-family: var(--mono); font-size: 0.85em; }
 h2 { font-size: 1.5rem; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 2rem; }
-h3:not([data-slot]) { font-size: 0.8125rem; font-weight: 500; color: var(--muted); margin: 2.5rem 0 0.75rem; }
+h3:not([data-slot]), .history h4 { font-size: 0.8125rem; font-weight: 500; color: var(--muted); margin: 2.5rem 0 0.75rem; }
 p { margin: 0; }
+/* --ui-ring (soft) is too faint against the background, and many restyled controls drop their border */
+:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+[data-slot="input"]:focus-visible, [data-slot="textarea"]:focus-visible { outline: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .hint, .empty { color: var(--muted); font-size: 0.875rem; }
 .hint { margin: -1.25rem 0 2rem; }
@@ -96,6 +99,8 @@ p { margin: 0; }
     flex: none; gap: 0.375rem; padding: 0.625rem 0 0.75rem; border-radius: 0; border-bottom: 2px solid transparent;
   }
   .sidebar [data-slot="tabs-tab"][data-selected] { background: none; border-color: var(--text); }
+  /* The scrolling list clips anything drawn outside a tab */
+  .sidebar [data-slot="tabs-tab"]:focus-visible { outline-offset: -2px; }
   .app main { padding: 1.75rem 1.25rem 4rem; }
   .desktop-only { display: none; }
 }

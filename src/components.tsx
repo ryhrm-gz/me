@@ -43,7 +43,7 @@ export function PinIcon() {
 export function ErrorText(props: { error: unknown }) {
   return (
     <Show when={props.error}>
-      <p class="error">{props.error instanceof Error ? props.error.message : String(props.error)}</p>
+      <p class="error" role="alert">{props.error instanceof Error ? props.error.message : String(props.error)}</p>
     </Show>
   );
 }

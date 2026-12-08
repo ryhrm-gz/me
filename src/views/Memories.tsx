@@ -11,7 +11,7 @@ const ALL = "all";
 const TYPE_ITEMS = [{ value: ALL, label: "All" }, ...MEMORY_TYPES.map((t) => ({ value: t, label: t }))];
 const STATUS_ITEMS = [{ value: ALL, label: "All statuses" }, ...MEMORY_STATUSES.map((s) => ({ value: s, label: s }))];
 
-export function Memories() {
+export function Memories(props: { onChange: () => void }) {
   const [type, setType] = createSignal(ALL);
   const [status, setStatus] = createSignal("active");
   const [items, setItems] = createSignal<Memory[]>([]);
@@ -87,7 +87,11 @@ export function Memories() {
               </AccordionHeader>
               <MemoryMeta memory={m()} />
               <AccordionPanel>
-                <MemoryDetail id={m().id} confirm={confirm} onChange={() => void load(false)} />
+                <MemoryDetail id={m().id} confirm={confirm} onChange={() => {
+                    void load(false);
+                    props.onChange();
+                  }}
+                />
               </AccordionPanel>
             </AccordionItem>
           )}
@@ -203,7 +207,7 @@ function MemoryDetail(props: {
           </Show>
           <Show when={d().history.length > 1}>
             <div class="history">
-              <h3>History</h3>
+              <h4>History</h4>
               <ol>
                 <For each={d().history}>
                   {(h) => (
