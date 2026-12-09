@@ -2,18 +2,18 @@
 @import "@ui-sdk/core/web.css";
 
 :root {
-  --bg: #fafaf8;
-  --surface: #ffffff;
-  --text: #18181b;
-  --body: #3f3f46;
-  --sub: #52525b;
-  --muted: #71717a;
-  --line: #eaeae6;
-  --soft: #efefec;
-  --input: #8f8f8a;
-  --danger: #b91c1c;
-  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: light dark;
+  --bg: light-dark(#fafaf8, #111110);
+  --surface: light-dark(#ffffff, #181817);
+  --text: light-dark(#18181b, #ededec);
+  --body: light-dark(#3f3f46, #d4d4d1);
+  --sub: light-dark(#52525b, #b8b8b4);
+  --muted: light-dark(#71717a, #9a9a96);
+  --line: light-dark(#eaeae6, #262624);
+  --soft: light-dark(#efefec, #1f1f1d);
+  --input: light-dark(#8f8f8a, #6b6b66);
+  --danger: light-dark(#b91c1c, #f87171);
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
   line-height: 1.5;
 
@@ -32,21 +32,6 @@
   --ui-font-sans: inherit;
   --ui-font-mono: var(--mono);
   --ui-font-size: 0.875rem;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #111110;
-    --surface: #181817;
-    --text: #ededec;
-    --body: #d4d4d1;
-    --sub: #b8b8b4;
-    --muted: #9a9a96;
-    --line: #262624;
-    --soft: #1f1f1d;
-    --input: #6b6b66;
-    --danger: #f87171;
-  }
 }
 
 * { box-sizing: border-box; }

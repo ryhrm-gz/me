@@ -1,0 +1,143 @@
+.mock-bar {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.5rem;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.mock-bar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4375rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: var(--ui-shadow);
+}
+
+.mock-bar-pill:hover {
+  background: var(--soft);
+}
+
+.mock-bar-dot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 999px;
+  background: #16a34a;
+  flex: none;
+}
+
+.mock-bar-dot.warn {
+  background: #d97706;
+}
+
+.mock-bar-dot.err {
+  background: var(--danger);
+}
+
+.mock-bar-panel {
+  width: min(21rem, calc(100vw - 2rem));
+  padding: 0.875rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--ui-shadow);
+  display: grid;
+  gap: 0.75rem;
+}
+
+.mock-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.mock-bar-title {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.mock-bar-kbd {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+}
+
+.mock-bar-row {
+  display: grid;
+  gap: 0.3125rem;
+}
+
+.mock-bar-label {
+  color: var(--muted);
+  font-size: 0.6875rem;
+  font-weight: 500;
+}
+
+.mock-bar-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.mock-bar-chip {
+  padding: 0.25rem 0.5625rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sub);
+  font: inherit;
+  cursor: pointer;
+}
+
+.mock-bar-chip:hover {
+  color: var(--text);
+  background: var(--soft);
+}
+
+.mock-bar-chip.active {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--bg);
+}
+
+.mock-bar-foot {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--line);
+}
+
+.mock-bar-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--sub);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.mock-bar-link:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.mock-bar-foot .end {
+  margin-inline-start: auto;
+}

@@ -31,6 +31,10 @@ A personal memory MCP server on Cloudflare Workers. AI tools (Claude, ChatGPT, C
 4. `pnpm dev`, then connect an MCP client to `http://localhost:5173/mcp`
    - Workers AI and Vectorize always run remotely, so `wrangler login` first. With several accounts, set `CLOUDFLARE_ACCOUNT_ID`
 
+### UI preview (mock data, no Cloudflare / GitHub setup required)
+
+Run `pnpm dev:ui` to preview the admin UI (and `/authorize` consent page) locally with in-memory mock data and Vite HMR. Use the floating **Mock** pill at the bottom-right (`Alt+M`) or query parameters (`?preset=default|empty|stress|error`, `?auth=signed-in|signed-out|loading`, `?theme=system|light|dark`, `?delay=400`, `?toolbar=0`) to inspect different states.
+
 `pnpm test` runs the unit tests; `pnpm typecheck` checks types.
 
 ## Deploy
