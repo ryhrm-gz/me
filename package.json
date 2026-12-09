@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:ui": "vite --mode mock",
     "build": "vite build",
     "deploy": "vite build && wrangler deploy",
     "typecheck": "tsc -b",
