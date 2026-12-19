@@ -93,7 +93,7 @@ Worker（Hono）
 ```ts
 // worker/memory/llm.ts のイメージ
 const MODELS = {
-  extract: { primary: "google/gemini-4-hydrogen", fallback: "@cf/meta/llama-4-scout-17b-16e-instruct" },
+  extract: { primary: "google/gemini-helium", fallback: "@cf/meta/llama-4-scout-17b-16e-instruct" },
   analyze: { primary: "google/gemini-3.5-flash-lite", fallback: "@cf/meta/llama-4-scout-17b-16e-instruct" },
 } as const;
 

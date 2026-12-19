@@ -5,7 +5,7 @@ import * as v from "valibot";
 // Which model wins is decided by the phase 3 evaluation; change it here.
 const SCOUT = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const MODELS = {
-  extract: { primary: "google/gemini-4-hydrogen", fallback: SCOUT, reasoningEffort: "low", timeoutMs: 45_000 },
+  extract: { primary: "google/gemini-helium", fallback: SCOUT, reasoningEffort: "low", timeoutMs: 45_000 },
   // Gemini 3.x cannot turn thinking off: "none" is rejected with INVALID_ARGUMENT (7003), so use the lowest level
   analyze: { primary: "google/gemini-3.5-flash-lite", fallback: SCOUT, reasoningEffort: "minimal", timeoutMs: 8_000 },
 } as const;
