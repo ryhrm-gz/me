@@ -1,0 +1,8 @@
+{
+  // Used only by the evaluation runner: the AI binding and nothing else, so a run cannot touch
+  // the production D1 database or Vectorize index
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "me-eval",
+  "compatibility_date": "2026-11-30",
+  "ai": { "binding": "AI", "remote": true }
+}

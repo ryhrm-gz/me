@@ -2,7 +2,7 @@ import { toJsonSchema } from "@valibot/to-json-schema";
 import * as v from "valibot";
 
 // Model per role. Gemini goes through AI Gateway (BYOK, default alias); Scout runs on Workers AI.
-// Which model wins is decided by the phase 3 evaluation; change it here.
+// Chosen with the evaluation in eval/ (docs/design.md §13.1); rerun it before changing a model.
 const SCOUT = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const MODELS = {
   extract: { primary: "google/gemini-helium", fallback: SCOUT, reasoningEffort: "low", timeoutMs: 45_000 },

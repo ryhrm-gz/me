@@ -211,9 +211,9 @@ describe("rerankMemories", () => {
       { memory: makeMemory({ id: "boundary", updatedAt: 200 }), score: 0.5 },
       { memory: makeMemory({ id: "best", updatedAt: 100 }), score: 0.2 },
     ];
-    // Raw 0.44 -> 0.1467 (< 0.15, dropped); raw 0.45 -> 0.15 (kept); raw 2.7 -> 0.9
+    // Raw 0.74 -> 0.2467 (< 0.25, dropped); raw 0.75 -> 0.25 (kept); raw 2.7 -> 0.9
     const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
-    const { env, run } = makeEnvWithScores({ m0: 0.44, m1: 0.45, m2: 2.7 });
+    const { env, run } = makeEnvWithScores({ m0: 0.74, m1: 0.75, m2: 2.7 });
 
     const out = await rerankMemories(env, candidates, ctx);
     expect(timeoutSpy).toHaveBeenCalledWith(RERANK_TIMEOUT_MS);
@@ -228,7 +228,7 @@ describe("rerankMemories", () => {
       { memory: makeMemory({ id: "a" }), score: 0.8 },
       { memory: makeMemory({ id: "b" }), score: 0.4 },
     ];
-    const { env } = makeEnvWithScores({ m0: 0.1, m1: 0.44 });
+    const { env } = makeEnvWithScores({ m0: 0.1, m1: 0.74 });
 
     expect(await rerankMemories(env, candidates, ctx)).toEqual([]);
   });

@@ -11,6 +11,7 @@
     "typecheck": "tsc -b",
     "cf-typegen": "wrangler types",
     "test": "vitest run",
+    "eval": "node eval/run.mjs",
     "db:migrate:local": "wrangler d1 migrations apply me --local",
     "db:migrate": "wrangler d1 migrations apply me --remote"
   },

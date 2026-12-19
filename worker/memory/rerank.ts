@@ -4,8 +4,9 @@ import { llmDecide, type DecisionScoreQuestion } from "./llm";
 import { RERANK_CRITERIA, rerankInstructions } from "./prompts";
 
 export const RERANK_CANDIDATE_LIMIT = 30;
-// 0.15 on [0, 1] corresponds to expected raw score >= 0.45 on the 0..3 rubric, dropping clear noise.
-export const RERANK_MIN_SCORE = 0.15;
+// Chosen with eval/ (docs/design.md §13.1): answers score 0.65 or more, while 0.25 (raw 0.75 on the 0..3 rubric)
+// removes over half of the unrelated results and keeps about 90% of the related ones.
+export const RERANK_MIN_SCORE = 0.25;
 export const MAX_RERANK_CONTENT_CHARS = 2_000;
 export const RERANK_TIMEOUT_MS = 3_000;
 
