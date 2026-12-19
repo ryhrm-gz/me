@@ -75,7 +75,7 @@ describe("extractMemories", () => {
     expect(run).toHaveBeenCalledTimes(1);
 
     const [model, params] = run.mock.calls[0]!;
-    expect(model).toBe("google/gemini-4-hydrogen");
+    expect(model).toBe("google/gemini-helium");
     expect(params.messages[0]).toEqual({ role: "system", content: EXTRACT_SYSTEM });
     expect(JSON.parse(params.messages[1]!.content)).toEqual({
       today: "2026-12-06",

@@ -34,7 +34,7 @@ describe("llmJson", () => {
       },
       { gateway: { id: string }; extraHeaders: Record<string, string>; signal: AbortSignal },
     ];
-    expect(model).toBe("google/gemini-4-hydrogen");
+    expect(model).toBe("google/gemini-helium");
     expect(params.messages).toEqual([
       { role: "system", content: "SYS" },
       { role: "user", content: "raw string input" },
